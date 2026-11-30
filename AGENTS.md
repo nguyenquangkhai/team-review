@@ -126,6 +126,7 @@ Default window: last Monday to Sunday (`uv run team-review last-week`). Work fil
 
 ## Developing the app
 
+- `main` is protected: no direct or force pushes; changes land through a pull request with the `test` check passing, squash or rebase merges only, and review threads resolved. Work on a branch (`git checkout -b <type>/<topic>`), push it, and open a PR with `gh pr create`.
 - `uv run pytest` before finishing any change.
 - Python 3.15, FastAPI, stdlib `sqlite3` (no ORM), vanilla JS UI with no build step.
 - Code map:
