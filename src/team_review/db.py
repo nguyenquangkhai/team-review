@@ -1,14 +1,13 @@
 """SQLite storage: members, settings, weekly digests, notes, goals, review drafts."""
 
 import json
-import os
-from datetime import date
 import sqlite3
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
-DEFAULT_DB = Path(os.environ.get("TEAM_REVIEW_DB", Path(__file__).resolve().parents[2] / "data" / "team-review.db"))
+from . import paths
+
 
 def current_cycle(today: date | None = None) -> str:
     today = today or date.today()
@@ -19,9 +18,13 @@ DEFAULT_SETTINGS = {
     "owner": "",                       # GitHub organization
     "tz": "+00:00",                    # UTC offset used for week boundaries
     "repos": [],                       # repo names inside `owner`
-    "thresholds": {"stale_pr_days": 5, "slow_first_review_hours": 24, "big_pr_lines": 800, "stale_task_days": 14},
+    "thresholds": {"stale_pr_days": 5, "slow_first_review_hours": 24, "big_pr_lines": 800, "stale_task_days": 14,
+                   "stuck_review_days": 7},
     "review_cycle": "",                # empty = current half-year, e.g. 2026-H2
-    "tasks": {"source": "none", "notes": ""},  # task tracker: none | github | notion | jira | linear | other
+    # Task tracker. source: none | github | notion | jira | linear | other.
+    # config: adapter settings (ids, property names, status names); tokens come from env vars, never stored here.
+    # notes: free text for agents (how to read an "other" tracker, quirks).
+    "tasks": {"source": "none", "config": {}, "notes": ""},
 }
 
 SCHEMA = """
@@ -55,6 +58,7 @@ CREATE TABLE IF NOT EXISTS digests (
   tasks_attention TEXT NOT NULL DEFAULT '[]',
   link_url TEXT NOT NULL DEFAULT '',
   discuss INTEGER NOT NULL DEFAULT 0,
+  prose_source TEXT NOT NULL DEFAULT 'agent',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   UNIQUE (member_id, week)
@@ -92,7 +96,8 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def connect(path: Path | str = DEFAULT_DB) -> sqlite3.Connection:
+def connect(path: Path | str | None = None) -> sqlite3.Connection:
+    path = path or paths.db_path()
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -111,6 +116,8 @@ def migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE members RENAME COLUMN notion_id TO tracker_id")
     if "notion_url" in cols("digests"):
         conn.execute("ALTER TABLE digests RENAME COLUMN notion_url TO link_url")
+    if cols("digests") and "prose_source" not in cols("digests"):  # older digests were all agent-written
+        conn.execute("ALTER TABLE digests ADD COLUMN prose_source TEXT NOT NULL DEFAULT 'agent'")
     conn.commit()
 
 
@@ -126,6 +133,7 @@ def get_settings(conn) -> dict:
     stored = {r["key"]: json.loads(r["value"]) for r in conn.execute("SELECT key, value FROM settings")}
     s = DEFAULT_SETTINGS | stored
     s["thresholds"] = DEFAULT_SETTINGS["thresholds"] | s["thresholds"]
+    s["tasks"] = DEFAULT_SETTINGS["tasks"] | s["tasks"]
     s["review_cycle"] = s["review_cycle"] or current_cycle()
     return s
 
@@ -203,18 +211,32 @@ def digest_dict(r) -> dict:
     return d
 
 
-def upsert_digest(conn, member_id: int, week: str, week_end: str, label: str, **fields) -> None:
-    """Insert or refresh a week's digest. `discuss` is only set on first insert: after that it's the manager's toggle."""
+def upsert_digest(conn, member_id: int, week: str, week_end: str, label: str, prose_source: str = "agent", **fields) -> None:
+    """Insert or refresh a week's digest.
+
+    - `discuss` is only set on first insert: after that it's the manager's toggle.
+    - An automatic refresh (prose_source="auto") never replaces agent-written summary, signals, questions or
+      link, and keeps agent-supplied tasks when the refresh found none.
+    """
     cols = {f: json.dumps(fields.get(f, [] if f != "metrics" else {}), ensure_ascii=False) for f in JSON_DIGEST_FIELDS}
     cols |= {"summary": fields.get("summary", ""), "link_url": fields.get("link_url", "")}
+    keep_old = "digests.prose_source = 'agent' AND excluded.prose_source = 'auto'"
+    def assign(c):
+        if c in ("summary", "signals", "questions", "link_url"):
+            return f"{c} = CASE WHEN {keep_old} THEN digests.{c} ELSE excluded.{c} END"
+        if c in ("tasks_done", "tasks_attention"):
+            return f"{c} = CASE WHEN {keep_old} AND excluded.{c} = '[]' THEN digests.{c} ELSE excluded.{c} END"
+        return f"{c} = excluded.{c}"
     t = now()
     with tx(conn):
         conn.execute(
-            f"""INSERT INTO digests(member_id, week, week_end, label, {', '.join(cols)}, discuss, created_at, updated_at)
-                VALUES(?, ?, ?, ?, {', '.join('?' * len(cols))}, ?, ?, ?)
+            f"""INSERT INTO digests(member_id, week, week_end, label, {', '.join(cols)}, discuss, prose_source, created_at, updated_at)
+                VALUES(?, ?, ?, ?, {', '.join('?' * len(cols))}, ?, ?, ?, ?)
                 ON CONFLICT(member_id, week) DO UPDATE SET week_end = excluded.week_end, label = excluded.label,
-                {', '.join(f'{c} = excluded.{c}' for c in cols)}, updated_at = excluded.updated_at""",
-            (member_id, week, week_end, label, *cols.values(), int(bool(fields.get("discuss"))), t, t))
+                {', '.join(assign(c) for c in cols)},
+                prose_source = CASE WHEN {keep_old} THEN 'agent' ELSE excluded.prose_source END,
+                updated_at = excluded.updated_at""",
+            (member_id, week, week_end, label, *cols.values(), int(bool(fields.get("discuss"))), prose_source, t, t))
 
 
 def weeks(conn) -> list[dict]:

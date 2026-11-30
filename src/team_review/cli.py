@@ -1,18 +1,23 @@
-"""team-review command line. Every setup step has a command, so an agent can onboard a team end to end.
+"""team-review command line. Works from any folder; data lives in ~/.team-review (or $TEAM_REVIEW_HOME).
+
+Start here
+  team-review context                                 setup state, roster, last week, private notes (for agents)
+  team-review guide                                   print the agent playbook
+  team-review doctor                                  check gh, org, repos, members, tracker; names the next step
 
 Setup
-  team-review doctor                                  check gh, org, repos, members; tells you what's missing
-  team-review setup [--org ORG] [--tz +07:00] [--cycle 2026-H2] [--tasks-source notion] [--tasks-notes TEXT]
-  team-review settings                                print settings as JSON
-  team-review member list | add NAME GITHUB [--role R] [--tracker-id ID] | edit GITHUB [--name/--role/--tracker-id/--github]
-                     | remove GITHUB | restore GITHUB | delete GITHUB --yes | add-team TEAM_SLUG [--role R]
+  team-review setup [--org ORG] [--tz +07:00] [--cycle 2026-H2] [--tasks-source S] [--tasks-config JSON] [--tasks-notes T]
+  team-review member list | show LOGIN | add NAME LOGIN [--role R] [--tracker-id ID] | edit LOGIN [...]
+                     | remove LOGIN | restore LOGIN | delete LOGIN --yes | add-team TEAM_SLUG [--role R]
   team-review repos list | add REPO... | remove REPO... | suggest [--days 60] [--add]
+  team-review tracker check [MON SUN]                 read tasks with the built-in adapter and show counts
+  team-review install-skill [--print]                 make agents find Team Review from any folder
 
 Weekly
-  team-review last-week                               print last Monday and Sunday
-  team-review collect [MON SUN] [-o FILE]             GitHub activity for active members -> JSON
-  team-review tracker-ids                             active members' task-tracker user ids, keyed by GitHub login
-  team-review import GH_JSON [TEXT_JSON]              write a week's digests into the database
+  team-review weekly [MON SUN]                        collect + import in one go (no agent needed)
+  team-review collect [MON SUN] [-o FILE|-]           GitHub + tracker -> runs/<monday>/gh.json
+  team-review import [GH_JSON] [TEXT_JSON]            load a week into the app (defaults: last week's run files)
+  team-review review set LOGIN --file FILE            save a review draft ({dimension: {level, text}})
 
 App
   team-review serve [--port 4319]                     web app at http://127.0.0.1:4319
@@ -21,24 +26,39 @@ App
 import argparse
 import json
 import sys
-from datetime import date, timedelta
+from importlib.resources import files
+from pathlib import Path
 
-from . import db, discover
-from .collect import CollectError, collect
+from . import db, discover, paths
+from .collect import CollectError
+from .context import last_week, render, tracker_state
 from .importer import import_week
+from .trackers import TrackerError, fetch_tasks
+from .weekly import default_gh_path, default_text_path, run_collect, save
+
+SKILL = """---
+name: team-review
+description: Team Review, the manager's local tracker of direct reports. Use for onboarding a team, the weekly (Monday) team digest, 1:1 prep, "how is <name> doing", and performance-review prep, even when the user doesn't name the tool.
+---
+
+# Team Review
+
+1. Run `team-review context` (if it's not on PATH: `uv tool install git+https://github.com/nguyenquangkhai/team-review`, or `uv run team-review` inside a clone).
+2. Run `team-review guide` and follow the section that matches the request.
+
+All data lives in `~/.team-review/`. Keep it private.
+"""
 
 
-def last_week(today: date | None = None) -> tuple[str, str]:
-    today = today or date.today()
-    mon = today - timedelta(days=today.weekday() + 7)
-    return mon.isoformat(), (mon + timedelta(days=6)).isoformat()
+def playbook() -> str:
+    return files("team_review").joinpath("playbook.md").read_text()
 
 
 def find_member(conn, login: str) -> dict:
     for m in db.list_members(conn, include_archived=True):
         if m["github"].lower() == login.lower():
             return m
-    sys.exit(f"No member with GitHub login {login!r}")
+    sys.exit(f"No member with GitHub login {login!r}. See `team-review member list`.")
 
 
 def print_members(conn) -> None:
@@ -49,25 +69,42 @@ def print_members(conn) -> None:
         print(f"{'active ' if m['active'] else 'removed'}  {m['name']:<20} {m['github']:<20} {m['role']:<22} {m['tracker_id']}")
 
 
+def window(a) -> tuple[str, str]:
+    return (a.since, a.until) if getattr(a, "since", None) and getattr(a, "until", None) else last_week()
+
+
+def report(conn, since: str) -> None:
+    ms = {m["id"]: m for m in db.list_members(conn)}
+    print(f"\n{'Name':<20} {'Merged':>6} {'Reviews':>7} {'Tasks':>5}  Flags")
+    for d in sorted(db.digests_for_week(conn, since), key=lambda d: ms.get(d["member_id"], {}).get("name", "")):
+        if d["member_id"] in ms:
+            x = d["metrics"]
+            print(f"{ms[d['member_id']]['name']:<20} {x['prs_merged']:>6} {x['reviews']:>7} {x['tasks_done']:>5}  {', '.join(d['flags']) or '-'}"
+                  + ("  [discuss]" if d["discuss"] else ""))
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="team-review", description="Track your direct reports' weekly activity.",
                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
-    p.add_argument("--db", default=str(db.DEFAULT_DB), help="SQLite file (default: data/team-review.db, or $TEAM_REVIEW_DB)")
+    p.add_argument("--db", default=None, help="SQLite file (default: ~/.team-review/team-review.db; or $TEAM_REVIEW_DB / $TEAM_REVIEW_HOME)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("serve"); s.add_argument("--port", type=int, default=4319); s.add_argument("--host", default="127.0.0.1")
-    sub.add_parser("doctor"); sub.add_parser("settings"); sub.add_parser("last-week"); sub.add_parser("tracker-ids")
-    sub.add_parser("members"); sub.add_parser("notion-ids")  # older aliases
+    for name in ("doctor", "settings", "last-week", "tracker-ids", "context", "guide", "members", "notion-ids"):
+        sub.add_parser(name)
+    sub.add_parser("install-skill").add_argument("--print", action="store_true", help="print a snippet for other agents instead")
 
     st = sub.add_parser("setup")
     st.add_argument("--org"); st.add_argument("--tz"); st.add_argument("--cycle")
     st.add_argument("--tasks-source", choices=["none", "github", "notion", "jira", "linear", "other"])
+    st.add_argument("--tasks-config", help="JSON merged into the tracker adapter config")
     st.add_argument("--tasks-notes")
-    for k in ("stale-pr-days", "slow-first-review-hours", "big-pr-lines", "stale-task-days"):
+    for k in ("stale-pr-days", "slow-first-review-hours", "big-pr-lines", "stale-task-days", "stuck-review-days"):
         st.add_argument(f"--{k}", type=int)
 
     m = sub.add_parser("member").add_subparsers(dest="mcmd", required=True)
     m.add_parser("list")
+    m.add_parser("show").add_argument("github")
     a = m.add_parser("add"); a.add_argument("name"); a.add_argument("github"); a.add_argument("--role", default=""); a.add_argument("--tracker-id", default="")
     e = m.add_parser("edit"); e.add_argument("github")
     for k in ("name", "role", "tracker-id"):
@@ -84,37 +121,72 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_parser("remove").add_argument("repos", nargs="+")
     sg = r.add_parser("suggest"); sg.add_argument("--days", type=int, default=60); sg.add_argument("--add", action="store_true", help="track every suggestion")
 
-    c = sub.add_parser("collect"); c.add_argument("since", nargs="?"); c.add_argument("until", nargs="?"); c.add_argument("-o", "--out")
-    i = sub.add_parser("import"); i.add_argument("gh_json"); i.add_argument("text_json", nargs="?")
+    tr = sub.add_parser("tracker").add_subparsers(dest="tcmd", required=True)
+    tc = tr.add_parser("check"); tc.add_argument("since", nargs="?"); tc.add_argument("until", nargs="?")
+
+    rv = sub.add_parser("review").add_subparsers(dest="vcmd", required=True)
+    rs = rv.add_parser("set"); rs.add_argument("github"); rs.add_argument("--file", required=True); rs.add_argument("--cycle")
+
+    for name in ("collect", "weekly"):
+        c = sub.add_parser(name); c.add_argument("since", nargs="?"); c.add_argument("until", nargs="?")
+        if name == "collect":
+            c.add_argument("-o", "--out", help="output file, or - for stdout (default: runs/<monday>/gh.json)")
+    i = sub.add_parser("import"); i.add_argument("gh_json", nargs="?"); i.add_argument("text_json", nargs="?")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
+    paths.load_env()
 
     if a.cmd == "serve":
         import uvicorn
         from .server import create_app
-        uvicorn.run(create_app(a.db), host=a.host, port=a.port, log_level="info")
+        print(f"Team Review on http://{a.host}:{a.port}  (data: {a.db or paths.db_path()})")
+        uvicorn.run(create_app(a.db), host=a.host, port=a.port, log_level="warning")
         return 0
+    if a.cmd == "guide":
+        print(playbook()); return 0
+    if a.cmd == "install-skill":
+        if a.print:
+            print("Add this to your agent's global instructions (e.g. ~/.codex/AGENTS.md):\n")
+            print(SKILL.split("---", 2)[2].strip()); return 0
+        target = Path.home() / ".claude" / "skills" / "team-review" / "SKILL.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(SKILL)
+        print(f"Installed Claude Code skill: {target}"); return 0
 
     conn = db.connect(a.db)
     settings = db.get_settings(conn)
     match a.cmd:
+        case "context":
+            print(render(conn))
         case "doctor":
             results = discover.doctor(settings, db.list_members(conn, include_archived=True))
-            for level, msg in results:
-                print({"ok": "✓", "warn": "!", "fail": "✗"}[level], msg)
+            ready, msg = tracker_state(settings)
+            results.append(("ok" if ready else "warn", msg))
+            for level, text in results:
+                print({"ok": "✓", "warn": "!", "fail": "✗"}[level], text)
             return 1 if any(l == "fail" for l, _ in results) else 0
         case "settings":
             print(json.dumps(settings, indent=1, ensure_ascii=False))
         case "setup":
-            values = {k: v for k, v in {"owner": a.org, "tz": a.tz, "review_cycle": a.cycle}.items() if v is not None}
             if a.tz and not (len(a.tz) == 6 and a.tz[0] in "+-" and a.tz[3] == ":"):
                 sys.exit("--tz must look like +07:00 or -05:00")
-            if a.tasks_source or a.tasks_notes is not None:
-                values["tasks"] = settings["tasks"] | {k: v for k, v in {"source": a.tasks_source, "notes": a.tasks_notes}.items() if v is not None}
-            th = {k: getattr(a, k) for k in ("stale_pr_days", "slow_first_review_hours", "big_pr_lines", "stale_task_days") if getattr(a, k)}
+            values = {k: v for k, v in {"owner": a.org, "tz": a.tz, "review_cycle": a.cycle}.items() if v is not None}
+            if a.tasks_source or a.tasks_notes is not None or a.tasks_config:
+                tasks = dict(settings["tasks"])
+                if a.tasks_source:
+                    tasks["source"] = a.tasks_source
+                if a.tasks_notes is not None:
+                    tasks["notes"] = a.tasks_notes
+                if a.tasks_config:
+                    try:
+                        tasks["config"] = tasks["config"] | json.loads(a.tasks_config)
+                    except json.JSONDecodeError as err:
+                        sys.exit(f"--tasks-config must be JSON: {err}")
+                values["tasks"] = tasks
+            th = {k: getattr(a, k) for k in settings["thresholds"] if getattr(a, k, None)}
             if th:
                 values["thresholds"] = settings["thresholds"] | th
             print(json.dumps(db.put_settings(conn, values), indent=1, ensure_ascii=False))
@@ -122,6 +194,11 @@ def main(argv: list[str] | None = None) -> int:
             cmd = getattr(a, "mcmd", "list")
             if cmd == "list":
                 print_members(conn)
+            elif cmd == "show":
+                mm = find_member(conn, a.github)
+                print(json.dumps({"member": mm, "digests": db.digests_for_member(conn, mm["id"]), "notes": db.list_notes(conn, mm["id"]),
+                                  "goals": db.list_goals(conn, mm["id"]), "review_cycle": settings["review_cycle"],
+                                  "review": db.get_review(conn, mm["id"], settings["review_cycle"])}, indent=1, ensure_ascii=False))
             elif cmd == "add":
                 try:
                     mm = db.add_member(conn, a.name, a.github, a.role, a.tracker_id)
@@ -172,32 +249,59 @@ def main(argv: list[str] | None = None) -> int:
                 if not found:
                     print(f"No PR activity by members in the last {a.days} days.")
                 if a.add and found:
-                    db.put_settings(conn, {"repos": sorted(repos | {f["repo"] for f in found})}); print(f"Now tracking {len(repos | {f['repo'] for f in found})} repos")
+                    repos |= {f["repo"] for f in found}
+                    db.put_settings(conn, {"repos": sorted(repos)}); print(f"Now tracking {len(repos)} repos")
+        case "tracker":
+            since, until = window(a)
+            members = db.list_members(conn)
+            try:
+                by_login, status = fetch_tasks(settings, members, since, until)
+            except TrackerError as err:
+                sys.exit(f"Tracker not working: {err}")
+            print(status)
+            for mm in members:
+                t = by_login.get(mm["github"])
+                print(f"  {mm['name']:<20} " + (f"{len(t['tasks_done'])} done, {len(t['tasks_attention'])} need attention  {', '.join(t['flags'])}" if t else "no tasks found"))
+        case "review":
+            mm = find_member(conn, a.github)
+            data = json.loads(Path(a.file).read_text())
+            db.put_review(conn, mm["id"], a.cycle or settings["review_cycle"], data); print(f"Saved review draft for {mm['name']}")
         case "last-week":
             print(*last_week())
         case "tracker-ids" | "notion-ids":
             print(json.dumps({mm["github"]: mm["tracker_id"] for mm in db.list_members(conn) if mm["tracker_id"]}, indent=1))
-        case "collect":
-            since, until = (a.since, a.until) if a.since and a.until else last_week()
-            members = db.list_members(conn)
-            if not members:
-                print("No active members. Run `team-review doctor` for setup steps.", file=sys.stderr); return 1
+        case "collect" | "weekly":
+            since, until = window(a)
+            if not db.list_members(conn):
+                print("No active members. Run `team-review context` for setup steps.", file=sys.stderr); return 1
             try:
-                out = collect(members, settings, since, until)
+                out = run_collect(conn, since, until)
             except CollectError as err:
                 print(err, file=sys.stderr); return 1
-            data = json.dumps(out, indent=1, ensure_ascii=False)
-            if a.out:
-                from pathlib import Path
-                Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-                Path(a.out).write_text(data); print(f"Wrote {a.out} ({len(members)} members, {since}..{until})", file=sys.stderr)
+            ts = out["tasks_status"]
+            if a.cmd == "collect" and a.out == "-":
+                print(json.dumps(out, indent=1, ensure_ascii=False))
             else:
-                print(data)
+                path = save(out, Path(a.out) if getattr(a, "out", None) else default_gh_path(since))
+                print(f"GitHub: {len(out['engineers'])} members, {since}..{until} -> {path}", file=sys.stderr)
+            print(f"Tasks: {ts['message']}" + ("  (agent: fetch tasks via your connector)" if ts.get("agent_should_fetch") else ""), file=sys.stderr)
+            if a.cmd == "weekly":
+                text_path = default_text_path(since)
+                text = json.loads(text_path.read_text()) if text_path.exists() else {}
+                names = import_week(conn, out, text)
+                print(f"Imported {since}..{until} for {len(names)} members" + (" (with text.json)" if text else " (automatic summaries)"), file=sys.stderr)
+                report(conn, since)
         case "import":
-            gh = json.load(open(a.gh_json))
-            text = json.load(open(a.text_json)) if a.text_json else {}
+            since, _ = last_week()
+            gh_path = Path(a.gh_json) if a.gh_json else default_gh_path(since)
+            if not gh_path.exists():
+                sys.exit(f"{gh_path} not found. Run `team-review collect` first.")
+            gh = json.loads(gh_path.read_text())
+            text_path = Path(a.text_json) if a.text_json else default_text_path(gh["window"]["since"])
+            text = json.loads(text_path.read_text()) if text_path.exists() else {}
             names = import_week(conn, gh, text)
             print(f"Imported {gh['window']['since']}..{gh['window']['until']} for {len(names)} members: {', '.join(names)}")
+            report(conn, gh["window"]["since"])
     return 0
 
 

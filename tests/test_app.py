@@ -85,7 +85,7 @@ def test_cli_setup_members_repos(tmp_path, capsys):
     run = lambda *a: main(["--db", dbp, *a])
     run("setup", "--org", "acme", "--tz", "-05:00", "--tasks-source", "jira", "--tasks-notes", "project ENG", "--stale-pr-days", "3")
     s = db.get_settings(db.connect(dbp))
-    assert s["owner"] == "acme" and s["tz"] == "-05:00" and s["tasks"] == {"source": "jira", "notes": "project ENG"}
+    assert s["owner"] == "acme" and s["tz"] == "-05:00" and s["tasks"] == {"source": "jira", "config": {}, "notes": "project ENG"}
     assert s["thresholds"]["stale_pr_days"] == 3 and s["thresholds"]["big_pr_lines"] == 800
     assert s["review_cycle"].startswith("20")
     run("member", "add", "Ada Lovelace", "ada", "--role", "BE")

@@ -12,8 +12,11 @@ TEXT file format, keyed by GitHub login (case-insensitive):
     "flags": ["Overdue tasks", "Stuck in review"]   # extra flags from task-tracker checks
   }
 }
+Any field left out falls back to what `collect` gathered: tracker tasks and flags, the
+GitHub flags as signals, and an automatic factual summary.
 """
 
+import json
 from datetime import date
 
 from . import db
@@ -27,6 +30,8 @@ FLAG_RULES = [
     ("idle", "Stale tasks"),
 ]
 
+TASK_FLAGS = {"Overdue tasks", "Stuck in review", "Stale tasks"}
+
 
 def week_label(since: str, until: str) -> str:
     d0, d1 = date.fromisoformat(since), date.fromisoformat(until)
@@ -34,7 +39,29 @@ def week_label(since: str, until: str) -> str:
     return f"W{d0.isocalendar().week} ({d0:%b} {d0.day}–{end})"
 
 
+def auto_summary(name: str, g: dict, tasks_done: list, attention: list) -> str:
+    """Plain factual summary used when no agent-written summary exists (e.g. unattended runs)."""
+    m = g["metrics"]
+    parts = []
+    if m["prs_merged"] or m["prs_opened"]:
+        parts.append(f"merged {m['prs_merged']} PR{'s' * (m['prs_merged'] != 1)} and opened {m['prs_opened']}")
+    if m["reviews_given"]:
+        parts.append(f"gave {m['reviews_given']} review{'s' * (m['reviews_given'] != 1)} on {m['prs_reviewed']} PR{'s' * (m['prs_reviewed'] != 1)}")
+    done = len(tasks_done) + m["issues_closed"]
+    if done:
+        parts.append(f"finished {done} task{'s' * (done != 1)}")
+    first = f"{name} " + (", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else parts[0]) + "." if parts \
+        else f"No activity from {name} in the tracked repos or tracker this week."
+    rest = []
+    if m["prs_stale"]:
+        rest.append(f"{m['prs_stale']} PR{'s' * (m['prs_stale'] != 1)} open for a while")
+    if attention:
+        rest.append(f"{len(attention)} task{'s' * (len(attention) != 1)} needing attention")
+    return first + (f" Watch: {', '.join(rest)}." if rest else "")
+
+
 def import_week(conn, gh: dict, text: dict) -> list[str]:
+    """Write one week's digests. Text (agent-written) overrides tracker data field by field."""
     since, until = gh["window"]["since"], gh["window"]["until"]
     label = week_label(since, until)
     text = {k.lower(): v for k, v in text.items()}
@@ -45,32 +72,43 @@ def import_week(conn, gh: dict, text: dict) -> list[str]:
         if not m:
             continue
         t = text.get(login.lower(), {})
+        tr = g.get("tasks") or {}
+        tasks_done = t.get("tasks_done", tr.get("tasks_done", []))
+        attention = t.get("tasks_attention", tr.get("tasks_attention", []))
+        if not t.get("summary") and not tr:  # automatic re-run without tracker data: keep what the agent supplied
+            prev = conn.execute("SELECT tasks_done, tasks_attention, flags FROM digests WHERE member_id = ? AND week = ? AND prose_source = 'agent'",
+                                (m["id"], since)).fetchone()
+            if prev:
+                tasks_done = tasks_done or json.loads(prev["tasks_done"])
+                attention = attention or json.loads(prev["tasks_attention"])
+                tr = {"flags": [f for f in json.loads(prev["flags"]) if f in TASK_FLAGS]}
         mt = g["metrics"]
-        flags = {lab for f in g["flags"] for key, lab in FLAG_RULES if key in f} | set(t.get("flags", []))
+        flags = ({lab for f in g["flags"] for key, lab in FLAG_RULES if key in f}
+                 | set(tr.get("flags", [])) | set(t.get("flags", [])))
         db.upsert_digest(
-            conn, m["id"], since, until, label,
+            conn, m["id"], since, until, label, prose_source="agent" if t.get("summary") else "auto",
             metrics={
                 "prs_merged": mt["prs_merged"], "prs_opened": mt["prs_opened"], "prs_open": mt["prs_open_now"],
                 "prs_stale": mt["prs_stale"], "reviews": mt["reviews_given"], "prs_reviewed": mt["prs_reviewed"],
                 "review_comments": mt["review_comments"], "issues_closed": mt["issues_closed"],
-                "issues_open": mt["issues_open"], "tasks_done": len(t.get("tasks_done", [])),
-                "overdue_tasks": sum(1 for a in t.get("tasks_attention", []) if "due" in a.get("why", "")),
+                "issues_open": mt["issues_open"], "tasks_done": len(tasks_done),
+                "overdue_tasks": sum(1 for a in attention if a.get("why", "").startswith("due")),
                 "avg_cycle_hours": mt["avg_cycle_hours"], "avg_first_review_hours": mt["avg_first_review_hours"],
                 "median_pr_lines": mt["median_pr_lines"],
             },
             flags=sorted(flags),
-            summary=t.get("summary", ""),
-            signals=t.get("signals", []),
+            summary=t.get("summary") or auto_summary(m["name"], g, tasks_done, attention),
+            signals=t.get("signals", g["flags"]),
             questions=t.get("questions", []),
             merged=[{k: p[k] for k in ("repo", "title", "url", "lines", "cycle_hours")} for p in g["merged"]],
             open_prs=sorted(({"repo": p["repo"], "title": p["title"], "url": p["url"], "age_days": round(p["age_days"]),
                               "draft": p["draft"], "reviews": p["reviews_received"]} for p in g["open_prs"]),
                             key=lambda p: -p["age_days"]),
             reviewed=[{k: p.get(k) for k in ("repo", "title", "url", "author", "comments")} for p in g["reviewed"]],
-            tasks_done=t.get("tasks_done", []),
-            tasks_attention=t.get("tasks_attention", []),
+            tasks_done=tasks_done,
+            tasks_attention=attention,
             link_url=t.get("link_url") or t.get("notion_url", ""),
-            discuss=t.get("discuss", False),
+            discuss=t.get("discuss", "No activity" in flags),
         )
         done.append(m["name"])
     return done

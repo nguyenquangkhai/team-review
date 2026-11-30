@@ -1,4 +1,4 @@
-# Local team notes (copy to LOCAL.md, which is gitignored)
+# Team notes template (the real file lives at ~/.team-review/LOCAL.md and never goes in git)
 
 Facts a future agent needs that the database doesn't hold. Keep it short and factual.
 

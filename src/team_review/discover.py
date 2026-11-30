@@ -81,9 +81,6 @@ def doctor(settings: dict, members: list[dict]) -> list[tuple[str, str]]:
         if settings["tasks"]["source"] not in ("none", "github") and no_tracker:
             out.append(("warn", f"No task-tracker user id for: {', '.join(no_tracker)}"))
 
-    src = settings["tasks"]["source"]
-    out.append(("ok", f"Task tracker: {src}") if src != "none"
-               else ("warn", "No task tracker configured (GitHub issues are still collected): `team-review setup --tasks-source ...`"))
     return out
 
 
