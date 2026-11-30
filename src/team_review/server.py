@@ -55,6 +55,7 @@ class DiscussIn(BaseModel):
 class TasksIn(BaseModel):
     source: Literal["none", "github", "notion", "jira", "linear", "other"] = "none"
     notes: str = ""
+    config: dict | None = None
 
 
 class SettingsIn(BaseModel):
@@ -80,7 +81,7 @@ def check_github(login: str, owner: str) -> str | None:
     return None if m.returncode == 0 else f"{login} is not a member of {owner}; their PRs may not show up"
 
 
-def create_app(db_path: str | Path = db.DEFAULT_DB, verify_github: bool = True) -> FastAPI:
+def create_app(db_path: str | Path | None = None, verify_github: bool = True) -> FastAPI:
     conn = db.connect(db_path)
     app = FastAPI(title="Team Review")
 
@@ -165,6 +166,9 @@ def create_app(db_path: str | Path = db.DEFAULT_DB, verify_github: bool = True) 
     @app.put("/api/settings")
     def put_settings(body: SettingsIn):
         values = {k: v for k, v in body.model_dump().items() if v is not None}
+        if "tasks" in values:  # the UI edits source and notes; keep adapter config unless sent
+            cur = db.get_settings(conn)["tasks"]
+            values["tasks"] = cur | {k: v for k, v in values["tasks"].items() if v is not None}
         if "repos" in values:
             values["repos"] = sorted({r.strip() for r in values["repos"] if r.strip()})
         return db.put_settings(conn, values)

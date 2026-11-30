@@ -1,72 +1,163 @@
 # Team Review
 
-A local app for engineering managers to follow their direct reports week by week. It shows GitHub PRs, code reviews and assigned issues, plus tasks from your tracker (Notion, Jira, Linear and others). It keeps your own notes, goals and performance-review drafts alongside. Flags are prompts for 1:1 conversations, not scores.
+A local app for engineering managers to follow their direct reports week by week. It shows GitHub PRs, code reviews and assigned issues, plus tasks from your tracker (Notion, Jira, Linear). It keeps your own notes, goals and performance-review drafts alongside. Flags are prompts for 1:1 conversations, not scores.
 
-- **Private by design:** everything lives in a SQLite file on your machine, and the server only listens on 127.0.0.1
-- **Built for agents:** onboarding and the weekly update are written as a playbook ([AGENTS.md](AGENTS.md)) that a coding agent such as Claude Code can run end to end
+- **Private by design:** data lives in `~/.team-review/` on your machine, and the app only listens on 127.0.0.1
+- **Works with or without an agent:** `team-review weekly` produces complete digests on its own; an agent such as Claude Code adds judgment (what mattered, what's stuck, what to ask in 1:1s)
+- **Agent-ready:** onboarding and the weekly routine are written as a playbook (`team-review guide`) that any coding agent can follow
 - Python 3.15, FastAPI, SQLite. No build step.
 
-## Get started with your agent
+## Install
+
+You need [uv](https://docs.astral.sh/uv/) and the [GitHub CLI](https://cli.github.com), logged in with `gh auth login`.
 
 ```bash
-git clone https://github.com/<you>/team-review && cd team-review
+uv tool install git+https://github.com/nguyenquangkhai/team-review
+team-review install-skill        # optional: lets Claude Code find it from any folder
 ```
 
-Open your coding agent in the folder and say:
+Then tell your agent:
 
 > Set up Team Review for my team.
 
-The agent follows [AGENTS.md](AGENTS.md):
-1. Checks the prerequisites.
-2. Asks for your GitHub org and your direct reports. It can import a GitHub team or read your org chart through a connector.
-3. Suggests repos from where your people actually work.
-4. Wires up your task tracker.
-5. Runs a first digest and opens the app.
+The agent runs `team-review context` and `team-review guide`, then walks you through setup:
+1. Your GitHub org and timezone.
+2. Your direct reports, from a GitHub team, your org chart or a list.
+3. The repos they work in, suggested from their recent PRs.
+4. Your task tracker.
+5. A first digest, then it opens the app.
 
-After that, every Monday:
+Every Monday after that:
 
 > Run the weekly team digest.
 
-## Set up by hand
+## How it works
 
-You need [uv](https://docs.astral.sh/uv/) and the [GitHub CLI](https://cli.github.com) logged in (`gh auth login`).
+```mermaid
+flowchart LR
+  subgraph sources[Sources]
+    GH[GitHub<br/>PRs · reviews · issues]
+    TR[Task tracker<br/>Notion · Jira · Linear]
+    OC[Org chart<br/>optional]
+  end
+  subgraph cli[team-review CLI]
+    C[collect]
+    I[import]
+  end
+  subgraph home["~/.team-review"]
+    RUN["runs/&lt;monday&gt;/<br/>gh.json · text.json"]
+    DB[(team-review.db)]
+    LM[LOCAL.md · .env]
+  end
+  AG[Your agent]
+  APP[Web app<br/>127.0.0.1:4319]
+  YOU((You))
 
-```bash
-uv sync
-uv run team-review setup --org my-org --tz +07:00
-uv run team-review member add "Ada Lovelace" ada-gh --role "Backend Engineer"   # or: member add-team <team-slug>
-uv run team-review repos suggest --add          # track repos where members were active recently
-uv run team-review doctor                       # everything should be ✓
-uv run team-review collect -o runs/week/gh.json # last Monday–Sunday
-uv run team-review import runs/week/gh.json     # numbers and flags; an agent adds summaries and tracker tasks
-uv run team-review serve                        # http://127.0.0.1:4319
+  GH -- "gh CLI, your login" --> C
+  TR -- "API token from .env" --> C
+  C --> RUN
+  RUN --> AG
+  OC -. connector .-> AG
+  TR -. "connector, if no token" .-> AG
+  LM --> AG
+  AG -- "writes text.json:<br/>summaries · signals · 1:1 questions" --> RUN
+  RUN --> I --> DB --> APP
+  YOU -- "notes · goals · review drafts · 1:1 toggles" --> APP --> DB
 ```
 
-## The app
+### Where each piece of data comes from
 
-- **Team:** the week's board, with merged PRs, reviews, tasks done, open and stale PRs, flags, and a "Discuss in 1:1" toggle
-- **Person:** the week's digest with links, trends, 1:1 questions, your notes (win, concern, feedback, 1:1), goals, and a review draft (Impact, Quality, Collaboration, Growth)
-- **Members:** add, edit, remove (history kept), restore, and delete permanently
-- **Settings:** GitHub org, tracked repos, task tracker, flag thresholds, review cycle
+| Data | Fetched by | How | What you need |
+|---|---|---|---|
+| PRs merged and opened, open and stale PRs, PR size, time to first review | `team-review collect` | reads each tracked repo's PR list through `gh`, not GitHub search, which hides some accounts | `gh auth login` with read access to the org (authorize SSO if your org uses it) |
+| Code reviews given, and comment counts | `collect` | reviews on other people's PRs in tracked repos | same |
+| GitHub issues assigned | `collect` | open issues and issues closed this week in tracked repos | same |
+| Tracker tasks (done, overdue, stuck in review, stale) | `collect` | built-in Notion, Jira or Linear adapter | a token in `~/.team-review/.env` and the tracker set up (see below) |
+| Tracker tasks, no-token fallback | your agent | its own connector, when `gh.json` says `agent_should_fetch` | a connector in your agent |
+| Who's on the team | you or your agent | GitHub team import, org chart via a connector, or a list | none |
+| Summary, signals, 1:1 questions | your agent | reads `gh.json` and last week, writes `text.json` | an agent. Without one, a factual summary is generated automatically. |
+| Notes, goals, review drafts, 1:1 toggles | you | the web app | none |
+
+### One week, step by step
+
+1. **`team-review collect`** reads GitHub and your tracker for last Monday to Sunday. It writes `~/.team-review/runs/<monday>/gh.json` with everyone's numbers, links, flags and tasks.
+2. **Your agent** reads `gh.json`, last week's digest and `LOCAL.md`. It writes `text.json`: a short summary, the concrete signals behind each flag, and open questions for your 1:1. If the tracker had no token, it fetches tasks through its connector first.
+3. **`team-review import`** merges both files into the database. It never overwrites your notes, goals, review drafts or Discuss toggles. An automatic re-run never replaces text an agent wrote.
+4. **`team-review serve`** shows the result: the Team board, then each Person's digest, history, notes and review draft.
+
+`team-review weekly` does steps 1 and 3 in one command with automatic summaries, which is handy for a cron job. When your agent writes `text.json` later, run `team-review import` and its text takes over.
+
+### What the agent knows on each run
+
+An agent starts from nothing, so the tool hands it everything:
+- **`team-review context`:** setup state, settings, roster with tracker ids, last week's flags, which run files exist, `LOCAL.md`, and the next step.
+- **`team-review guide`:** the playbook for onboarding, the weekly digest and review prep, plus the ground rules: privacy, no rankings, no guessing about quiet weeks.
+- **`~/.team-review/LOCAL.md`:** private facts about your team that the agent writes during onboarding, such as where the org chart lives, login mismatches and tracker quirks.
+
+None of this depends on the current folder. `team-review` works from anywhere, and `install-skill` lets Claude Code pick it up in any session.
+
+## Task trackers
+
+Tokens go in `~/.team-review/.env`. They are never stored in the database or sent anywhere except the tracker's own API.
+
+| Tracker | `.env` | Setup |
+|---|---|---|
+| Notion | `NOTION_TOKEN=` from an [internal integration](https://www.notion.so/profile/integrations) shared with your tasks database | `team-review setup --tasks-source notion --tasks-config '{"data_source_id": "...", "person_property": "Owner", "review_statuses": ["In review"], "open_statuses": ["To do", "In progress"], "done_statuses": ["Done"], "due_property": "Due"}'` |
+| Jira Cloud | `JIRA_EMAIL=` and `JIRA_API_TOKEN=` ([create](https://id.atlassian.com/manage-profile/security/api-tokens)) | `team-review setup --tasks-source jira --tasks-config '{"base_url": "https://acme.atlassian.net", "jql": "project in (ENG)"}'` |
+| Linear | `LINEAR_API_KEY=` (Settings → Security & access) | `team-review setup --tasks-source linear --tasks-config '{"review_states": ["In Review"]}'` |
+| GitHub issues | none | `team-review setup --tasks-source github` (already collected) |
+
+Then give each person their tracker user id with `team-review member edit <login> --tracker-id <id>`, and check it with `team-review tracker check`.
+
+## Set up by hand
+
+```bash
+team-review setup --org my-org --tz +07:00
+team-review member add "Ada Lovelace" ada-gh --role "Backend Engineer"   # or: member add-team <team-slug>
+team-review repos suggest --add        # track repos where members were active in the last 60 days
+team-review doctor                     # everything ✓?
+team-review weekly                     # last week: collect + import
+team-review serve                      # http://127.0.0.1:4319
+```
+
+### Scheduled runs
+
+For a hands-off Monday, add a cron entry. It needs `gh` logged in and tokens in `.env` on that machine.
+
+```cron
+0 8 * * 1  $HOME/.local/bin/team-review weekly >> $HOME/.team-review/weekly.log 2>&1
+```
+
+Ask your agent for the weekly digest later the same day to add summaries and questions on top.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `doctor` | checks setup and names the next step |
-| `setup --org --tz --cycle --tasks-source --tasks-notes` | org, timezone, review cycle, task tracker |
-| `member list / add / edit / remove / restore / delete / add-team` | manage the roster |
-| `repos list / add / remove / suggest [--days N] [--add]` | manage tracked repos |
-| `collect [MON SUN] [-o FILE]` | collect a week of GitHub activity (defaults to last week) |
-| `import GH_JSON [TEXT_JSON]` | load a week into the app; never overwrites your notes, goals, reviews or toggles |
-| `tracker-ids`, `last-week`, `settings` | helpers for agents |
-| `serve [--port]` | run the web app |
+| `context` · `guide` · `doctor` | state for agents · the agent playbook · setup check with next steps |
+| `setup --org --tz --cycle --tasks-source --tasks-config --tasks-notes --<threshold>` | settings |
+| `member list / show / add / edit / remove / restore / delete / add-team` | roster; remove keeps history, delete erases it |
+| `repos list / add / remove / suggest [--days N] [--add]` | tracked repos |
+| `tracker check` | test the tracker adapter on last week |
+| `weekly [MON SUN]` | collect + import with automatic summaries |
+| `collect [MON SUN] [-o FILE\|-]` · `import [GH_JSON] [TEXT_JSON]` | the two halves of `weekly`, with an agent writing `text.json` in between |
+| `review set LOGIN --file FILE` | save a review draft |
+| `install-skill [--print]` | register with Claude Code, or print a snippet for other agents |
+| `serve [--port]` | the web app |
 
-Run any of them as `uv run team-review <command>`. Use `--db PATH` or `TEAM_REVIEW_DB` to point at another database.
+Run commands from a clone of the repo with `uv run team-review ...`. Set `TEAM_REVIEW_HOME` or `TEAM_REVIEW_DB` to use another data location.
 
-## Notes
+## Privacy and data
 
-- **Back up `data/team-review.db`:** it holds your notes and review drafts.
-- **Search-proof collection:** the collector reads each repo's PR list directly instead of using GitHub search, because search hides some accounts.
-- **`LOCAL.md`** (gitignored) is where your agent keeps facts about your own team; see `LOCAL.example.md`.
-- **Development:** `uv run pytest`
+- **Local only:** everything stays in `~/.team-review/`, and the web app binds to 127.0.0.1. The data holds real people's information, so keep it there and back it up.
+- **Outbound calls:** GitHub, through your `gh` login, and your tracker's API.
+- **Agents:** the playbook tells agents never to post digests or notes anywhere, never to message your team, and to ask before changing the roster.
+
+## Development
+
+```bash
+uv sync && uv run pytest
+uv run team-review serve
+```
+
+`main` is protected: open a PR, and the `test` check must pass. See [AGENTS.md](AGENTS.md) for the code map.
