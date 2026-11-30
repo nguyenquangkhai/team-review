@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Team Review</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="band"><div class="wrap top">
+  <div><h1>Team Review</h1><p class="sub">Weekly evidence for 1:1s and performance reviews</p></div>
+  <div class="ctl">
+    <nav class="tabs" aria-label="Sections">
+      <a href="#team" data-tab="team">Team</a><a href="#person" data-tab="person">Person</a><a href="#members" data-tab="members">Members</a><a href="#settings" data-tab="settings">Settings</a>
+    </nav>
+    <select id="weekSel" aria-label="Week"></select>
+  </div>
+</div></header>
+<main class="band"><div class="wrap" id="app"><p class="empty">Loading…</p></div></main>
+<div class="toast" id="toast" hidden></div>
+<script src="/static/app.js" type="module"></script>
+</body>
+</html>

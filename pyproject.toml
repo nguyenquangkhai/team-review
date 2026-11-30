@@ -1,0 +1,28 @@
+[project]
+name = "team-review"
+version = "0.1.0"
+description = "Local app for tracking direct reports: weekly GitHub/Notion digests, notes, goals and review drafts."
+authors = [
+    { name = "Khai Nguyen" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "fastapi>=0.165.0",
+    "uvicorn[standard]>=0.55.0",
+]
+
+[project.scripts]
+team-review = "team_review.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.8.4,<0.9.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.16.2",
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

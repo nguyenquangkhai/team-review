@@ -1,0 +1,6 @@
+data/
+runs/
+LOCAL.md
+.DS_Store
+.venv/
+__pycache__/
