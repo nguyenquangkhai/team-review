@@ -1,0 +1,22 @@
+name: conventional
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  conventional:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: PR title (becomes the squash commit on main)
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: python3 scripts/check_conventional.py "$TITLE"
+      - name: Commits in this PR
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/check_conventional.py --range "$BASE..$HEAD"
