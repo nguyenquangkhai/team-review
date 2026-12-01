@@ -160,4 +160,4 @@ uv sync && uv run pytest
 uv run team-review serve
 ```
 
-`main` is protected: open a PR, and the `test` check must pass. See [AGENTS.md](AGENTS.md) for the code map.
+`main` is protected. Changes go through squash-merged PRs, and the PR title and commits must follow [Conventional Commits](https://www.conventionalcommits.org). See [CONTRIBUTING.md](CONTRIBUTING.md), and [AGENTS.md](AGENTS.md) for the code map.

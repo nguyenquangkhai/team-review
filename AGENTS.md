@@ -3,7 +3,8 @@
 **Using Team Review** (onboarding a team, the weekly digest, review prep): run `uv run team-review guide` and follow it. The playbook lives at `src/team_review/playbook.md`. Then run `uv run team-review context` for this installation's state and private team notes.
 
 **Changing the app:**
-- `main` is protected: no direct or force pushes; changes land through a pull request with the `test` check passing, squash or rebase merges only, and review threads resolved. Work on a branch (`git checkout -b <type>/<topic>`), push it, and open a PR with `gh pr create`.
+- `main` is protected: no direct or force pushes; changes land through a squash-merged pull request with the `test` and `conventional` checks passing and review threads resolved. Work on a branch (`git checkout -b <type>/<topic>`), push it, and open a PR with `gh pr create`, filling in `.github/pull_request_template.md`.
+- **Conventional Commits are required** for every commit message and the PR title (the title becomes the squash commit on `main`): `<type>[(<scope>)][!]: <description>`, types `feat fix docs style refactor perf test build ci chore revert`, lowercase description, no trailing period, at most 72 characters. Check with `python3 scripts/check_conventional.py "<header>"`. Details are in CONTRIBUTING.md.
 - Run `uv run pytest` before finishing any change.
 - Stack: Python 3.15, FastAPI, stdlib `sqlite3` (no ORM), vanilla JS UI with no build step. Runtime dependencies are only `fastapi` and `uvicorn`; tracker adapters use `urllib`.
 - Code map (`src/team_review/`):
