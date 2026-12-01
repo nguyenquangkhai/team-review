@@ -116,3 +116,19 @@ def test_migrates_old_column_names(tmp_path):
     conn = db.connect(p)
     assert db.list_members(conn)[0]["tracker_id"] == "N-1"
     assert "link_url" in {r[1] for r in conn.execute("PRAGMA table_info(digests)")}
+
+
+def test_concurrent_requests_share_the_connection_safely(client):
+    from concurrent.futures import ThreadPoolExecutor
+    mid = client.post("/api/members", json={"name": "Octo", "github": "octo"}).json()["member"]["id"]
+
+    def note(i):
+        return client.post("/api/notes", json={"member_id": mid, "kind": "1:1", "text": f"n{i}", "date": "2026-12-01", "week": None}).status_code
+
+    def read(_):
+        return client.get(f"/api/members/{mid}").status_code
+
+    with ThreadPoolExecutor(8) as pool:
+        codes = list(pool.map(lambda i: note(i) if i % 2 else read(i), range(60)))
+    assert set(codes) <= {200, 201}
+    assert len(client.get(f"/api/members/{mid}").json()["notes"]) == 30
