@@ -1,10 +1,12 @@
 """FastAPI app: JSON API + the static single-page UI."""
 
 import subprocess
+import threading
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+import anyio
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -84,6 +86,19 @@ def check_github(login: str, owner: str) -> str | None:
 def create_app(db_path: str | Path | None = None, verify_github: bool = True) -> FastAPI:
     conn = db.connect(db_path)
     app = FastAPI(title="Team Review")
+    # One sqlite3 connection, but sync endpoints run on worker threads. Overlapping requests on a shared
+    # connection fail with "bad parameter or other API misuse", so API requests run one at a time.
+    lock = threading.Lock()
+
+    @app.middleware("http")
+    async def one_at_a_time(request: Request, call_next):
+        if not request.url.path.startswith("/api/"):
+            return await call_next(request)
+        await anyio.to_thread.run_sync(lock.acquire)
+        try:
+            return await call_next(request)
+        finally:
+            lock.release()
 
     def member_or_404(member_id: int) -> dict:
         m = db.get_member(conn, member_id)
