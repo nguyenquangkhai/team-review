@@ -1,6 +1,6 @@
 # Team Review
 
-A local app for engineering managers to follow their direct reports week by week. It shows GitHub PRs, code reviews and assigned issues, plus tasks from your tracker (Notion, Jira, Linear). It keeps your own notes, goals and performance-review drafts alongside. Flags are prompts for 1:1 conversations, not scores.
+A local app for engineering managers to follow their direct reports week by week. It shows GitHub PRs, code reviews and assigned issues, plus tasks from your tracker (Notion, Jira, Linear). It keeps your own notes, goals, 1:1s and performance-review drafts alongside, and can read daily reports. Data is collected weekly; the app is organised around your 1:1 rhythm (monthly by default) and the review cycle. Flags are prompts for 1:1 conversations, not scores.
 
 - **Private by design:** data lives in `~/.team-review/` on your machine, and the app only listens on 127.0.0.1
 - **Works with or without an agent:** `team-review weekly` produces complete digests on its own; an agent such as Claude Code adds judgment (what mattered, what's stuck, what to ask in 1:1s)
@@ -140,6 +140,9 @@ Ask your agent for the weekly digest later the same day to add summaries and que
 | `repos list / add / remove / suggest [--days N] [--add]` | tracked repos |
 | `tracker check` | test the tracker adapter on last week |
 | `weekly [MON SUN]` | collect + import with automatic summaries |
+| `backfill [--since D] [--until D] [--refetch]` | collect + import every week since the review cycle began |
+| `reports import FILE` | load daily reports (status, new items, blockers, topics) |
+| `prep LOGIN` · `oneonone log LOGIN` | 1:1 prep since the last 1:1 · record a 1:1 and its follow-ups |
 | `collect [MON SUN] [-o FILE\|-]` · `import [GH_JSON] [TEXT_JSON]` | the two halves of `weekly`, with an agent writing `text.json` in between |
 | `review set LOGIN --file FILE` | save a review draft |
 | `install-skill [--print]` | register with Claude Code, or print a snippet for other agents |

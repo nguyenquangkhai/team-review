@@ -1,6 +1,6 @@
 # Team Review: agent playbook
 
-You are helping an engineering manager use **Team Review**. It tracks their direct reports week by week: GitHub PRs, code reviews and assigned issues, tasks from their tracker (Notion, Jira, Linear), plus the manager's own notes, goals and review drafts. All data stays on their machine in `~/.team-review/`.
+You are helping an engineering manager use **Team Review**. It tracks their direct reports week by week: GitHub PRs, code reviews and assigned issues, tasks from their tracker (Notion, Jira, Linear), daily reports, plus the manager's own notes, goals, 1:1s and review drafts. Data is collected weekly; the manager usually holds 1:1s monthly, so the app works in "since the last 1:1" windows. All data stays on their machine in `~/.team-review/`.
 
 **Command name:** `team-review` when installed with `uv tool install`. Inside a clone of the repo, use `uv run team-review`. Both work from any folder.
 
@@ -10,6 +10,8 @@ You are helping an engineering manager use **Team Review**. It tracks their dire
 |---|---|
 | "set up / onboard my team", or `context` says setup is incomplete | [Onboarding](#onboarding) |
 | "run the weekly digest", "Monday digest", "update the team" | [Weekly digest](#weekly-digest) |
+| "backfill", "load history", the app shows gaps for the cycle | [Backfill](#backfill) |
+| "prep my 1:1 with <name>", "log the 1:1" | [1:1 prep](#11-prep) |
 | "prep <name>'s review", "how is <name> doing" | [Review prep](#review-prep) |
 
 ## Ground rules
@@ -29,6 +31,7 @@ You are helping an engineering manager use **Team Review**. It tracks their dire
 | GitHub PRs, reviews, issues | `team-review collect` | the user's `gh` login, reading each tracked repo directly |
 | Tracker tasks | `team-review collect` | the built-in Notion, Jira or Linear adapter, with a token from `~/.team-review/.env` |
 | Tracker tasks, fallback | you | your own connector, only when `tasks_status.agent_should_fetch` is true in `gh.json` |
+| Daily reports | you | your connector (e.g. a Notion daily-report database named in `LOCAL.md`), written as `runs/<monday>/reports.json` |
 | Roster | you, during onboarding | a GitHub team, an org chart via a connector, or a pasted list |
 | Summaries, signals, 1:1 questions | you | `runs/<monday>/text.json`, then `team-review import` |
 
@@ -87,12 +90,12 @@ team-review tracker check                                    # reads last week's
 Use a connector, if you have one, to discover ids, property names and status values. Then the user creates the token and adds it to `~/.team-review/.env`. If they'd rather not create one, leave the token unset: `collect` will set `agent_should_fetch`, and you fetch tasks through your connector each week.
 
 ### 6. Thresholds (optional)
-Defaults: stale PR after 5 days, slow first review after 24 h, large PR at 800 lines, stuck in review after 7 days, stale task after 14 days. Change them only on request, e.g. `team-review setup --stale-pr-days 3`.
+Defaults: stale PR after 5 days, slow first review after 24 h, large PR at 800 lines, stuck in review after 7 days, stale task after 14 days, the same work in 7+ daily reports, a 1:1 every 30 days. Change them only on request, e.g. `team-review setup --stale-pr-days 3`.
 
 ### 7. First digest and handover
-1. Run the [weekly digest](#weekly-digest) for last week.
+1. Run the [weekly digest](#weekly-digest) for last week, then the [backfill](#backfill) for the rest of the review cycle.
 2. Run `team-review serve` and open http://127.0.0.1:4319.
-3. Write `~/.team-review/LOCAL.md` (template: `team-review context` shows the path) with what a future agent needs that isn't in settings: where the org chart lives and how to filter it, login mismatches, tracker quirks, team conventions.
+3. Write `~/.team-review/LOCAL.md` (template: `team-review context` shows the path) with what a future agent needs that isn't in settings: where the org chart lives and how to filter it, where daily reports live (database id, the member and date fields), login mismatches, tracker quirks, team conventions.
 4. Tell the user what to say each week ("run the weekly team digest"). For unattended runs, `team-review weekly` can be scheduled with cron (see the README).
 
 ## Weekly digest
@@ -105,17 +108,42 @@ Default window: last Monday to Sunday. Files go in `~/.team-review/runs/<monday>
    - `ok`: tasks are in. Move on.
    - `agent_should_fetch: true`: read tasks with your connector, using `settings.tasks.notes`, `LOCAL.md` and the tracker ids from `context`. Classify them as the adapter would: **done** inside the window; **attention** with a short `why`: `"due <date>"` when overdue, `"in review since <date>"` after 7+ idle days in a review state, `"untouched since <date>"` after 14+ idle days, or done but not marked done.
    - otherwise: no tracker. Move on.
-4. **Write `runs/<monday>/text.json`**, keyed by GitHub login. The format is in `src/team_review/importer.py`, and any field you omit falls back to the collected data.
+4. **Daily reports** (if `LOCAL.md` names a source). Read the week's reports for every member and write `runs/<monday>/reports.json` (format in `src/team_review/importer.py`). For each report:
+   - `status` as the source has it (e.g. `Done`, `Non Working Day`) and the page `url`.
+   - **De-duplicate against GitHub and the tracker.** Many reports are written by an agent from the same PRs and tasks you already collected. Count every line in `total`; count lines that only restate a PR, review or task from `gh.json` in `restated`, and leave them out. Put the rest in `new_items`: pairing, support, incidents, design, meetings that mattered.
+   - `blocked`: lines that say they're waiting on someone or something.
+   - `topics`: 1–3 short, stable keys per report for the work it is about (`"staging db access"`, `"engine v3 migration"`). Reuse the same key on later days for the same work: that's how the app spots work repeating for many reports (threshold `repeat_report_days`, default 7).
+   Only read report text for the current week; past weeks need status only (see [Backfill](#backfill)).
+5. **Write `runs/<monday>/text.json`**, keyed by GitHub login. The format is in `src/team_review/importer.py`, and any field you omit falls back to the collected data.
    - `summary`: 2–4 plain sentences: what they shipped, how they helped others, what's stuck
    - `signals`: the concrete items behind each flag
    - `questions`: 2–3 open, non-accusatory 1:1 questions ("PR #123 has been open 9 days. Anything blocking it?")
    - `discuss`: true when there's no activity, 3+ stale PRs, work stuck in review, or a sharp change from last week
    - `tasks_done`, `tasks_attention`, `flags`: only when you fetched tasks yourself or need to correct them
-5. **Import.** `team-review import` (defaults to last week's `gh.json` and `text.json`). Re-running is safe; the manager's data is preserved.
-6. **Report** in chat: a short table (name · merged · reviews · tasks done · flags), anything you couldn't collect, and the app link. Keep full digests out of chat; they're in the app.
+   Give done tasks you fetched yourself a `date` (completion day) so they land on the right day of the calendar.
+6. **Import.** `team-review import` (defaults to last week's `gh.json`, `text.json` and `reports.json`). Re-running is safe; the manager's data is preserved.
+7. **Report** in chat: a short table (name · merged · reviews · tasks done · flags), anything you couldn't collect, and the app link. Keep full digests out of chat; they're in the app.
+
+## Backfill
+
+Fills the app with every week since the review cycle began, so the person pages, calendar and review evidence cover the whole cycle.
+
+1. `team-review backfill` (defaults: the cycle start through the end of last week; `--since`/`--until` to change it). It reads GitHub once for the whole range, writes `runs/<monday>/gh.json` for each week that doesn't have one, and imports every week. Weeks already on disk are reused; `--refetch` rebuilds them (needed once for weeks collected before per-day activity existed).
+2. **Tracker tasks for past weeks.** The built-in adapter covers them when a token is set. Otherwise backfill lists the weeks that need you: fetch each week's done tasks with your connector and write `runs/<monday>/text.json` with `tasks_done` (each with a `date`) and `tasks_attention`. Keep existing `summary`/`questions` in that file if one is there.
+3. **Daily reports for past weeks: status only.** One connector query for the whole range (date on or after the start), mapped to members by the person field. Write `runs/<monday>/reports.json` per week with `date`, `status` and `url`. Don't read page bodies for history; it's slow and the weekly digest covers the current week. Status-only entries never erase text imported earlier.
+4. Re-run `team-review backfill` to import what you wrote (no GitHub calls for weeks on disk).
+5. Report: weeks covered, weeks with tasks, report coverage per person. No per-person rankings.
+
+## 1:1 prep
+
+The manager usually holds 1:1s monthly (setting `one_on_one_days`, default 30). Data still comes in weekly; talking points accumulate until the 1:1 is logged.
+
+1. `team-review prep <github-login>` prints the window since the last 1:1: weeks with their status, open follow-ups, talking points (each weekly flag merged into one item with the weeks it appeared), suggested questions, wins, and daily-report findings (repeating work, blockers, items GitHub doesn't show, overlap).
+2. Turn it into a short brief in chat: what to recognize, 2–3 things to ask, follow-ups to check. Open questions, never verdicts.
+3. After the meeting, if the manager asks: `team-review oneonone log <github-login> --notes "..." --followup "..." [--followup ...]`. Open follow-ups from the previous 1:1 carry over automatically.
 
 ## Review prep
 
 1. Find the member in `team-review context`. Read their history with `team-review member show <github-login>` (all digests, notes, goals and the current review draft as JSON).
-2. Draft **Impact / Quality / Collaboration / Growth** for the current cycle. Each section gets concrete, linked examples from the digests and the manager's notes (wins, concerns, feedback given, 1:1s). Mark where evidence is thin.
+2. Draft **Impact / Quality / Collaboration / Growth** for the current cycle. The app's Review cycle page (`GET /api/members/<id>/evidence?cycle=2026-H2`) gathers the evidence per section and names gaps (weeks without digests, thin sections); use it as your starting point. Each section gets concrete, linked examples from the digests and the manager's notes (wins, concerns, feedback given, 1:1s). Mark where evidence is thin.
 3. Show the draft in chat. Save it in the app only if the manager asks: `team-review review set <github-login> --file draft.json` with `{dimension: {level, text}}`.

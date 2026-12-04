@@ -70,7 +70,7 @@ def classify(tasks: list[dict], since: date, until: date, today: date, th: dict)
         if t["state"] == "done":
             c = _day(t.get("completed")) or _day(t.get("updated"))
             if c and since <= c <= until:
-                a["tasks_done"].append(item)
+                a["tasks_done"].append({**item, "date": c.isoformat()})
             continue
         due, upd = _day(t.get("due")), _day(t.get("updated"))
         idle = (today - upd).days if upd else 0
