@@ -87,7 +87,8 @@ def backfill(conn, start: date, end: date, refetch: bool = False, log: Callable[
         reports = import_reports(conn, load_json(default_reports_path(since)))
         tasks = gh.get("tasks_status", {})
         results.append({"week": since, "until": until, "source": source, "members": len(names), "text": bool(text),
-                        "reports": reports, "tasks": tasks.get("message", ""), "agent_should_fetch": bool(tasks.get("agent_should_fetch"))})
+                        "reports": reports, "tasks": tasks.get("message", ""), "agent_should_fetch": bool(tasks.get("agent_should_fetch"))
+                        and not any("tasks_done" in v for v in (text or {}).values() if isinstance(v, dict))})
         log(f"  {since}..{until}  {source:<6}  {len(names)} members  text.json {'yes' if text else 'no '}  reports {reports}")
     return results
 

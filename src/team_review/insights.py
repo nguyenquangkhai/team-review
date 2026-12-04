@@ -87,7 +87,8 @@ def range_view(conn, member_id: int, start: str, end: str) -> dict:
                      "blocked": bool(r and r["blocked"]), "repeat": bool(r and repeat_topics & set(r["topics"]))})
         day += timedelta(days=1)
 
-    digests = db.digests_between(conn, member_id, start, end)
+    first_monday = (d(start) - timedelta(days=d(start).weekday())).isoformat()  # include a week the range starts inside
+    digests = db.digests_between(conn, member_id, first_monday, end)
     weeks = [{"week": g["week"], "label": g["label"], "merged": g["metrics"].get("prs_merged", 0),
               "reviews": g["metrics"].get("reviews", 0),
               "tasks": g["metrics"].get("tasks_done", 0) + g["metrics"].get("issues_closed", 0),
@@ -228,7 +229,7 @@ def evidence(conn, member_id: int, cycle: str) -> dict:
     """Facts for each review section, with their source. The manager writes the judgement."""
     start, end = cycle_bounds(cycle)
     v = range_view(conn, member_id, start, end)
-    digests = db.digests_between(conn, member_id, start, end)
+    digests = db.digests_between(conn, member_id, (d(start) - timedelta(days=d(start).weekday())).isoformat(), end)
     merged = sorted((p for g in digests for p in g["merged"]), key=lambda p: -(p.get("lines") or 0))
     tasks = [t for g in digests for t in g["tasks_done"]]
     notes = [e for e in v["events"] if e["kind"] in TASK_NOTE_KINDS]
