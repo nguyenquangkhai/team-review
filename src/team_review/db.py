@@ -1,4 +1,4 @@
-"""SQLite storage: members, settings, weekly digests, notes, goals, review drafts."""
+"""SQLite storage: members, settings, weekly digests, daily activity, daily reports, 1:1s, notes, goals, review drafts."""
 
 import json
 import sqlite3
@@ -19,7 +19,8 @@ DEFAULT_SETTINGS = {
     "tz": "+00:00",                    # UTC offset used for week boundaries
     "repos": [],                       # repo names inside `owner`
     "thresholds": {"stale_pr_days": 5, "slow_first_review_hours": 24, "big_pr_lines": 800, "stale_task_days": 14,
-                   "stuck_review_days": 7},
+                   "stuck_review_days": 7, "repeat_report_days": 7},
+    "one_on_one_days": 30,             # 1:1 rhythm; talking points collect "since the last 1:1"
     "review_cycle": "",                # empty = current half-year, e.g. 2026-H2
     # Task tracker. source: none | github | notion | jira | linear | other.
     # config: adapter settings (ids, property names, status names); tokens come from env vars, never stored here.
@@ -80,6 +81,45 @@ CREATE TABLE IF NOT EXISTS goals (
   created_at TEXT NOT NULL,
   done_at TEXT
 );
+CREATE TABLE IF NOT EXISTS daily_activity (
+  member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  merged INTEGER NOT NULL DEFAULT 0,
+  opened INTEGER NOT NULL DEFAULT 0,
+  reviews INTEGER NOT NULL DEFAULT 0,
+  tasks_done INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (member_id, date)
+);
+CREATE TABLE IF NOT EXISTS repo_activity (
+  member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  week TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  authored INTEGER NOT NULL DEFAULT 0,
+  reviewed INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (member_id, week, repo)
+);
+CREATE TABLE IF NOT EXISTS daily_reports (
+  member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  has_text INTEGER NOT NULL DEFAULT 0,
+  new_items TEXT NOT NULL DEFAULT '[]',
+  blocked TEXT NOT NULL DEFAULT '[]',
+  topics TEXT NOT NULL DEFAULT '[]',
+  restated INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (member_id, date)
+);
+CREATE TABLE IF NOT EXISTS one_on_ones (
+  id INTEGER PRIMARY KEY,
+  member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  followups TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS reviews (
   member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
   cycle TEXT NOT NULL,
@@ -109,7 +149,11 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
 
 
 def migrate(conn: sqlite3.Connection) -> None:
-    """Upgrade databases created by earlier versions (Notion-specific column names)."""
+    """Upgrade databases created by earlier versions (Notion-specific column names).
+
+    New tables (daily_activity, repo_activity, daily_reports, one_on_ones) need no step here: SCHEMA creates
+    them with CREATE TABLE IF NOT EXISTS right after this runs. Add a step for any change to an existing table.
+    """
     def cols(t):
         return {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}
     if "notion_id" in cols("members"):
@@ -133,6 +177,7 @@ def get_settings(conn) -> dict:
     stored = {r["key"]: json.loads(r["value"]) for r in conn.execute("SELECT key, value FROM settings")}
     s = DEFAULT_SETTINGS | stored
     s["thresholds"] = DEFAULT_SETTINGS["thresholds"] | s["thresholds"]
+    s["one_on_one_days"] = int(s["one_on_one_days"] or 30)
     s["tasks"] = DEFAULT_SETTINGS["tasks"] | s["tasks"]
     s["review_cycle"] = s["review_cycle"] or current_cycle()
     return s
@@ -310,3 +355,111 @@ def put_review(conn, member_id: int, cycle: str, data: dict) -> dict:
                         ON CONFLICT(member_id, cycle) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at""",
                      (member_id, cycle, json.dumps(data, ensure_ascii=False), now()))
     return data
+
+
+# ---- daily activity, repo activity ----------------------------------------
+
+def put_week_activity(conn, member_id: int, since: str, until: str, daily: dict, tasks_done: list, areas: dict) -> None:
+    """Replace one member's per-day counts and per-repo counts for a week (re-imports stay clean)."""
+    days: dict[str, dict] = {d: dict(v) for d, v in daily.items() if since <= d <= until}
+    for t in tasks_done:
+        d = t.get("date")
+        if d and since <= d <= until:
+            days.setdefault(d, {}).setdefault("tasks_done", 0)
+            days[d]["tasks_done"] += 1
+    with tx(conn):
+        conn.execute("DELETE FROM daily_activity WHERE member_id = ? AND date BETWEEN ? AND ?", (member_id, since, until))
+        conn.executemany("INSERT INTO daily_activity(member_id, date, merged, opened, reviews, tasks_done) VALUES(?,?,?,?,?,?)",
+                         [(member_id, d, v.get("merged", 0), v.get("opened", 0), v.get("reviews", 0), v.get("tasks_done", 0))
+                          for d, v in sorted(days.items())])
+        conn.execute("DELETE FROM repo_activity WHERE member_id = ? AND week = ?", (member_id, since))
+        conn.executemany("INSERT INTO repo_activity(member_id, week, repo, authored, reviewed) VALUES(?,?,?,?,?)",
+                         [(member_id, since, r, v.get("authored", 0), v.get("reviewed", 0)) for r, v in sorted(areas.items())])
+
+
+def daily_activity(conn, member_id: int, start: str, end: str) -> list[dict]:
+    return [dict(r) for r in conn.execute("SELECT date, merged, opened, reviews, tasks_done FROM daily_activity "
+                                          "WHERE member_id = ? AND date BETWEEN ? AND ? ORDER BY date", (member_id, start, end))]
+
+
+def repo_activity(conn, member_id: int, start: str, end: str) -> list[dict]:
+    return [dict(r) for r in conn.execute("SELECT week, repo, authored, reviewed FROM repo_activity "
+                                          "WHERE member_id = ? AND week BETWEEN ? AND ? ORDER BY week, repo", (member_id, start, end))]
+
+
+def digests_between(conn, member_id: int, start: str, end: str) -> list[dict]:
+    """Digests whose week starts inside [start, end]."""
+    return [digest_dict(r) for r in conn.execute("SELECT * FROM digests WHERE member_id = ? AND week BETWEEN ? AND ? ORDER BY week",
+                                                 (member_id, start, end))]
+
+
+# ---- daily reports --------------------------------------------------------
+
+REPORT_TEXT_FIELDS = ("new_items", "blocked", "topics", "restated", "total")
+
+
+def report_dict(r) -> dict:
+    d = {k: r[k] for k in r.keys()}
+    for f in ("new_items", "blocked", "topics"):
+        d[f] = json.loads(d[f])
+    d["has_text"] = bool(d["has_text"])
+    return d
+
+
+def put_report(conn, member_id: int, day: str, status: str = "", url: str = "", **text) -> None:
+    """Upsert one daily report. A status-only update (no text fields) keeps text read earlier."""
+    has_text = any(k in text for k in REPORT_TEXT_FIELDS)
+    vals = {"new_items": json.dumps(text.get("new_items", []), ensure_ascii=False),
+            "blocked": json.dumps(text.get("blocked", []), ensure_ascii=False),
+            "topics": json.dumps([t.strip().lower() for t in text.get("topics", []) if t.strip()], ensure_ascii=False),
+            "restated": int(text.get("restated", 0)), "total": int(text.get("total", 0))}
+    with tx(conn):
+        conn.execute(
+            f"""INSERT INTO daily_reports(member_id, date, status, url, has_text, {', '.join(vals)}, updated_at)
+                VALUES(?, ?, ?, ?, ?, {', '.join('?' * len(vals))}, ?)
+                ON CONFLICT(member_id, date) DO UPDATE SET status = excluded.status,
+                url = CASE WHEN excluded.url = '' THEN daily_reports.url ELSE excluded.url END,
+                has_text = MAX(daily_reports.has_text, excluded.has_text),
+                {', '.join(f"{c} = CASE WHEN excluded.has_text = 1 THEN excluded.{c} ELSE daily_reports.{c} END" for c in vals)},
+                updated_at = excluded.updated_at""",
+            (member_id, day, status, url, int(has_text), *vals.values(), now()))
+
+
+def reports_between(conn, member_id: int, start: str, end: str) -> list[dict]:
+    return [report_dict(r) for r in conn.execute("SELECT * FROM daily_reports WHERE member_id = ? AND date BETWEEN ? AND ? ORDER BY date",
+                                                 (member_id, start, end))]
+
+
+# ---- 1:1s -----------------------------------------------------------------
+
+def one_on_one_dict(r) -> dict:
+    d = dict(r)
+    d["followups"] = json.loads(d["followups"])
+    return d
+
+
+def list_one_on_ones(conn, member_id: int) -> list[dict]:
+    return [one_on_one_dict(r) for r in conn.execute("SELECT * FROM one_on_ones WHERE member_id = ? ORDER BY date DESC, id DESC", (member_id,))]
+
+
+def last_one_on_one(conn, member_id: int) -> dict | None:
+    r = conn.execute("SELECT * FROM one_on_ones WHERE member_id = ? ORDER BY date DESC, id DESC LIMIT 1", (member_id,)).fetchone()
+    return one_on_one_dict(r) if r else None
+
+
+def add_one_on_one(conn, member_id: int, day: str, notes: str, followups: list[dict]) -> dict:
+    clean = [{"text": f["text"].strip(), "done": bool(f.get("done"))} for f in followups if f.get("text", "").strip()]
+    with tx(conn):
+        cur = conn.execute("INSERT INTO one_on_ones(member_id, date, notes, followups, created_at) VALUES(?,?,?,?,?)",
+                           (member_id, day, notes, json.dumps(clean, ensure_ascii=False), now()))
+    return one_on_one_dict(conn.execute("SELECT * FROM one_on_ones WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+
+def set_followups(conn, one_on_one_id: int, followups: list[dict]) -> None:
+    with tx(conn):
+        conn.execute("UPDATE one_on_ones SET followups = ? WHERE id = ?", (json.dumps(followups, ensure_ascii=False), one_on_one_id))
+
+
+def delete_one_on_one(conn, one_on_one_id: int) -> None:
+    with tx(conn):
+        conn.execute("DELETE FROM one_on_ones WHERE id = ?", (one_on_one_id,))

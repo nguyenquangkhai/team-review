@@ -2,6 +2,7 @@
 
 import subprocess
 import threading
+from datetime import date
 from pathlib import Path
 from typing import Literal
 
@@ -11,7 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import db
+from . import db, insights
 
 STATIC = Path(__file__).parent / "static"
 NoteKind = Literal["win", "concern", "feedback", "1:1", "other"]
@@ -60,7 +61,24 @@ class TasksIn(BaseModel):
     config: dict | None = None
 
 
+class FollowUp(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    done: bool = False
+
+
+class OneOnOneIn(BaseModel):
+    member_id: int
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    notes: str = Field(default="", max_length=20000)
+    followups: list[FollowUp] = []
+
+
+class FollowUpsIn(BaseModel):
+    followups: list[FollowUp]
+
+
 class SettingsIn(BaseModel):
+    one_on_one_days: int | None = Field(default=None, ge=7, le=120)
     owner: str | None = None
     tz: str | None = Field(default=None, pattern=r"^[+-]\d{2}:\d{2}$")
     repos: list[str] | None = None
@@ -119,7 +137,58 @@ def create_app(db_path: str | Path | None = None, verify_github: bool = True) ->
         m = member_or_404(member_id)
         cycle = db.get_settings(conn)["review_cycle"]
         return {"member": m, "digests": db.digests_for_member(conn, member_id), "notes": db.list_notes(conn, member_id),
-                "goals": db.list_goals(conn, member_id), "review": db.get_review(conn, member_id, cycle), "cycle": cycle}
+                "goals": db.list_goals(conn, member_id), "review": db.get_review(conn, member_id, cycle), "cycle": cycle,
+                "cycle_bounds": insights.cycle_bounds(cycle), "one_on_ones": db.list_one_on_ones(conn, member_id)}
+
+    @app.get("/api/checkin")
+    def checkin():
+        return {"today": date.today().isoformat(), "rows": insights.checkin(conn)}
+
+    @app.get("/api/members/{member_id}/range")
+    def member_range(member_id: int, start: str, end: str):
+        member_or_404(member_id)
+        try:
+            if date.fromisoformat(start) > date.fromisoformat(end):
+                raise ValueError
+        except ValueError:
+            raise HTTPException(422, "start and end must be YYYY-MM-DD with start <= end")
+        return insights.range_view(conn, member_id, start, end)
+
+    @app.get("/api/members/{member_id}/day/{day}")
+    def member_day(member_id: int, day: str):
+        member_or_404(member_id)
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            raise HTTPException(422, "day must be YYYY-MM-DD")
+        return insights.day_detail(conn, member_id, day)
+
+    @app.get("/api/members/{member_id}/prep")
+    def member_prep(member_id: int):
+        member_or_404(member_id)
+        return insights.prep(conn, member_id)
+
+    @app.get("/api/members/{member_id}/evidence")
+    def member_evidence(member_id: int, cycle: str | None = None):
+        member_or_404(member_id)
+        cycle = cycle or db.get_settings(conn)["review_cycle"]
+        try:
+            return insights.evidence(conn, member_id, cycle)
+        except ValueError:
+            raise HTTPException(422, "cycle must look like 2026-H2")
+
+    @app.post("/api/one-on-ones", status_code=201)
+    def add_one_on_one(body: OneOnOneIn):
+        member_or_404(body.member_id)
+        return db.add_one_on_one(conn, body.member_id, body.date, body.notes, [f.model_dump() for f in body.followups])
+
+    @app.patch("/api/one-on-ones/{one_on_one_id}")
+    def edit_followups(one_on_one_id: int, body: FollowUpsIn):
+        db.set_followups(conn, one_on_one_id, [f.model_dump() for f in body.followups]); return {"ok": True}
+
+    @app.delete("/api/one-on-ones/{one_on_one_id}")
+    def delete_one_on_one(one_on_one_id: int):
+        db.delete_one_on_one(conn, one_on_one_id); return {"ok": True}
 
     @app.post("/api/members", status_code=201)
     def add_member(body: MemberIn):
@@ -173,6 +242,10 @@ def create_app(db_path: str | Path | None = None, verify_github: bool = True) ->
     @app.delete("/api/goals/{goal_id}")
     def delete_goal(goal_id: int):
         db.delete_goal(conn, goal_id); return {"ok": True}
+
+    @app.get("/api/reviews/{member_id}/{cycle}")
+    def get_review(member_id: int, cycle: str):
+        member_or_404(member_id); return db.get_review(conn, member_id, cycle)
 
     @app.put("/api/reviews/{member_id}/{cycle}")
     def put_review(member_id: int, cycle: str, body: dict):

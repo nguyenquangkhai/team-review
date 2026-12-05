@@ -16,7 +16,15 @@ Setup
 Weekly
   team-review weekly [MON SUN]                        collect + import in one go (no agent needed)
   team-review collect [MON SUN] [-o FILE|-]           GitHub + tracker -> runs/<monday>/gh.json
-  team-review import [GH_JSON] [TEXT_JSON]            load a week into the app (defaults: last week's run files)
+  team-review import [GH_JSON] [TEXT_JSON]            load a week into the app (defaults: last week's run files,
+                                                      plus runs/<monday>/reports.json if present)
+  team-review reports import FILE                     load daily reports ({login: [{date, status, ...}]})
+  team-review backfill [--since DATE] [--until DATE] [--refetch]
+                                                      collect + import every week since the review cycle began
+
+1:1s and reviews
+  team-review prep LOGIN                              1:1 prep since the last 1:1 (JSON)
+  team-review oneonone log LOGIN [--date D] [--notes T] [--followup TEXT ...]
   team-review review set LOGIN --file FILE            save a review draft ({dimension: {level, text}})
 
 App
@@ -26,6 +34,7 @@ App
 import argparse
 import json
 import sys
+from datetime import date
 from importlib.resources import files
 from pathlib import Path
 
@@ -34,7 +43,8 @@ from .collect import CollectError
 from .context import last_week, render, tracker_state
 from .importer import import_week
 from .trackers import TrackerError, fetch_tasks
-from .weekly import default_gh_path, default_text_path, run_collect, save
+from .weekly import backfill, cycle_start, default_gh_path, default_reports_path, default_text_path, run_collect, save
+from .importer import import_reports
 
 SKILL = """---
 name: team-review
@@ -132,6 +142,16 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "collect":
             c.add_argument("-o", "--out", help="output file, or - for stdout (default: runs/<monday>/gh.json)")
     i = sub.add_parser("import"); i.add_argument("gh_json", nargs="?"); i.add_argument("text_json", nargs="?")
+    b = sub.add_parser("backfill")
+    b.add_argument("--since", help="YYYY-MM-DD (default: start of the review cycle)")
+    b.add_argument("--until", help="YYYY-MM-DD (default: end of last week)")
+    b.add_argument("--refetch", action="store_true", help="collect from GitHub again even if run files exist")
+    rp = sub.add_parser("reports").add_subparsers(dest="pcmd", required=True)
+    rp.add_parser("import").add_argument("file")
+    sub.add_parser("prep").add_argument("github")
+    oo = sub.add_parser("oneonone").add_subparsers(dest="ocmd", required=True)
+    ol = oo.add_parser("log"); ol.add_argument("github"); ol.add_argument("--date"); ol.add_argument("--notes", default="")
+    ol.add_argument("--followup", action="append", default=[], help="a follow-up to check next time (repeatable)")
     return p
 
 
@@ -290,6 +310,9 @@ def main(argv: list[str] | None = None) -> int:
                 text = json.loads(text_path.read_text()) if text_path.exists() else {}
                 names = import_week(conn, out, text)
                 print(f"Imported {since}..{until} for {len(names)} members" + (" (with text.json)" if text else " (automatic summaries)"), file=sys.stderr)
+                reports_path = default_reports_path(since)
+                if reports_path.exists():
+                    print(f"Daily reports: {import_reports(conn, json.loads(reports_path.read_text()))} days", file=sys.stderr)
                 report(conn, since)
         case "import":
             since, _ = last_week()
@@ -301,7 +324,36 @@ def main(argv: list[str] | None = None) -> int:
             text = json.loads(text_path.read_text()) if text_path.exists() else {}
             names = import_week(conn, gh, text)
             print(f"Imported {gh['window']['since']}..{gh['window']['until']} for {len(names)} members: {', '.join(names)}")
+            reports_path = default_reports_path(gh["window"]["since"])
+            if reports_path.exists():
+                print(f"Daily reports: {import_reports(conn, json.loads(reports_path.read_text()))} days")
             report(conn, gh["window"]["since"])
+        case "reports":
+            n = import_reports(conn, json.loads(Path(a.file).read_text()))
+            print(f"Imported {n} daily report day(s)")
+        case "backfill":
+            if not db.list_members(conn):
+                print("No active members. Run `team-review context` for setup steps.", file=sys.stderr); return 1
+            start = date.fromisoformat(a.since) if a.since else cycle_start(settings["review_cycle"])
+            end = date.fromisoformat(a.until) if a.until else date.fromisoformat(last_week()[1])
+            try:
+                results = backfill(conn, start, end, refetch=a.refetch)
+            except CollectError as err:
+                print(err, file=sys.stderr); return 1
+            need = [r["week"] for r in results if r["agent_should_fetch"]]
+            print(f"Backfilled {len(results)} week(s): {results[0]['week'] if results else '-'} .. {results[-1]['until'] if results else '-'}")
+            if need:
+                print(f"Tracker tasks were not fetched for {len(need)} week(s): the agent should add them via text.json (playbook § Backfill).")
+        case "prep":
+            from .insights import prep
+            print(json.dumps(prep(conn, find_member(conn, a.github)["id"]), indent=1, ensure_ascii=False))
+        case "oneonone":
+            mm = find_member(conn, a.github)
+            prev = db.last_one_on_one(conn, mm["id"])
+            carried = [f for f in (prev["followups"] if prev else []) if not f.get("done")]
+            o = db.add_one_on_one(conn, mm["id"], a.date or date.today().isoformat(), a.notes,
+                                  carried + [{"text": t, "done": False} for t in a.followup])
+            print(f"Logged 1:1 with {mm['name']} on {o['date']} ({len(o['followups'])} follow-ups)")
     return 0
 
 

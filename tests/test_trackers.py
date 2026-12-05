@@ -64,7 +64,7 @@ def test_notion_adapter(monkeypatch):
     s = settings_with("notion", {"data_source_id": "collection://ds1", "review_statuses": ["Ready for review"]})
     by_login, msg = fetch_tasks(s, [{"github": "ada", "tracker_id": "u1"}], "2026-11-23", "2026-11-29", today=date(2026, 11, 30))
     assert calls[0][0].endswith("/data_sources/ds1/query") and calls[0][1]["Authorization"] == "Bearer secret"
-    assert by_login["ada"]["tasks_done"] == [{"name": "Ship it", "url": "https://notion.so/Ship it"}]
+    assert by_login["ada"]["tasks_done"] == [{"name": "Ship it", "url": "https://notion.so/Ship it", "date": "2026-11-26"}]
     assert by_login["ada"]["tasks_attention"][0]["why"] == "due 2026-11-15"
     assert "Stuck in review" in by_login["ada"]["flags"] and "2 tasks" in msg
 
@@ -84,7 +84,7 @@ def test_jira_adapter(monkeypatch):
     s = settings_with("jira", {"base_url": "https://acme.atlassian.net/", "jql": "project = ENG"})
     by_login, _ = fetch_tasks(s, [{"github": "ada", "tracker_id": "u1"}], "2026-11-23", "2026-11-29", today=date(2026, 11, 30))
     assert "/rest/api/3/search/jql?" in seen["url"] and "project+%3D+ENG" in seen["url"]
-    assert by_login["ada"]["tasks_done"][0] == {"name": "ENG-1 Fix", "url": "https://acme.atlassian.net/browse/ENG-1"}
+    assert by_login["ada"]["tasks_done"][0] == {"name": "ENG-1 Fix", "url": "https://acme.atlassian.net/browse/ENG-1", "date": "2026-11-24"}
     assert by_login["ada"]["tasks_attention"][0]["why"] == "due 2026-11-20"
 
 

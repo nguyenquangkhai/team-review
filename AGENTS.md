@@ -13,7 +13,8 @@
   - `collect.py`: GitHub. It reads repo PR lists directly because search hides some accounts.
   - `trackers/`: Notion, Jira and Linear adapters, plus `classify()`
   - `weekly.py`: GitHub plus tracker orchestration
-  - `importer.py`: digests and the automatic summary
+  - `importer.py`: digests, daily activity, daily reports and the automatic summary
+  - `insights.py`: range view, 1:1 windows and prep, check-in, review evidence (all per person, never ranked)
   - `discover.py`: `doctor`, team import, repo suggestions
   - `server.py`: API
   - `static/`: UI

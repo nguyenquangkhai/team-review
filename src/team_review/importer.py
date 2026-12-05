@@ -13,7 +13,20 @@ TEXT file format, keyed by GitHub login (case-insensitive):
   }
 }
 Any field left out falls back to what `collect` gathered: tracker tasks and flags, the
-GitHub flags as signals, and an automatic factual summary.
+GitHub flags as signals, and an automatic factual summary. Give done tasks a "date" (YYYY-MM-DD,
+when they were completed) so they show on the right day of the activity calendar.
+
+REPORTS file format (daily reports, e.g. from Notion), keyed by GitHub login:
+{
+  "<login>": [
+    {"date": "2026-12-01", "status": "Done", "url": "https://...",          # status only is fine (backfill)
+     "new_items": ["Paired with Jordan on the migration script"],          # only what GitHub/tracker don't show
+     "blocked": ["Waiting on staging DB access"],
+     "topics": ["staging db access", "engine v3 migration"],              # short, stable keys for repeat detection
+     "restated": 3, "total": 5}                                            # lines that repeat GitHub/tracker data, all lines
+  ]
+}
+A status-only entry keeps text imported earlier for that day.
 """
 
 import json
@@ -110,5 +123,23 @@ def import_week(conn, gh: dict, text: dict) -> list[str]:
             link_url=t.get("link_url") or t.get("notion_url", ""),
             discuss=t.get("discuss", "No activity" in flags),
         )
+        db.put_week_activity(conn, m["id"], since, until, g.get("daily", {}), tasks_done, g.get("areas", {}))
         done.append(m["name"])
     return done
+
+
+def import_reports(conn, data: dict) -> int:
+    """Load daily reports. Returns how many days were written."""
+    members = {m["github"].lower(): m for m in db.list_members(conn, include_archived=True)}
+    n = 0
+    for login, days in data.items():
+        m = members.get(login.lower())
+        if not m:
+            continue
+        for d in days:
+            text = {k: d[k] for k in db.REPORT_TEXT_FIELDS if k in d}
+            if "new" in d and "new_items" not in text:
+                text["new_items"] = d["new"]
+            db.put_report(conn, m["id"], d["date"], d.get("status", ""), d.get("url", ""), **text)
+            n += 1
+    return n
