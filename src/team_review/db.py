@@ -21,6 +21,7 @@ DEFAULT_SETTINGS = {
     "thresholds": {"stale_pr_days": 5, "slow_first_review_hours": 24, "big_pr_lines": 800, "stale_task_days": 14,
                    "stuck_review_days": 7, "repeat_report_days": 7},
     "one_on_one_days": 30,             # 1:1 rhythm; talking points collect "since the last 1:1"
+    "pr_kinds": {},                    # extra title regexes per maintenance kind, e.g. {"security": ["pentest"]}
     "review_cycle": "",                # empty = current half-year, e.g. 2026-H2
     # Task tracker. source: none | github | notion | jira | linear | other.
     # config: adapter settings (ids, property names, status names); tokens come from env vars, never stored here.

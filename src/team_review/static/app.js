@@ -120,6 +120,15 @@ async function checkinView() {
   </div></aside></section>`;
 }
 
+const KIND_LABEL = { security: "SECURITY", deps: "DEPS", cost: "COST" };
+const kindChips = (ks) => (ks || []).map((k) => `<span class="chip kind-${k}">${KIND_LABEL[k] || esc(k)}</span>`).join(" ");
+function kindCounts(c) {
+  return Object.entries(c || {}).filter(([, v]) => n(v)).map(([k, v]) => `<span class="chip kind-${k}">${n(v)} ${KIND_LABEL[k] || esc(k)}</span>`).join(" ");
+}
+function maintList(items, limit = 12) {
+  return `<ul class="clean">${items.slice(0, limit).map((p) => `<li>${kindChips(p.kinds)} <span class="lbl">${esc(p.repo)}</span> ${link(p.title, p.url)}${p.author ? ` <span class="lbl">by ${esc(p.author)}</span>` : ""}</li>`).join("")}</ul>`;
+}
+
 function awayChips(m) {
   return (n(m.days_off) ? `<span class="chip hatch">${n(m.days_off)}D OFF</span>` : "") + (n(m.oncall_days) ? `<span class="chip dark">ON CALL ${n(m.oncall_days)}D</span>` : "")
     + (n(m.incidents) ? `<span class="chip dark">${plural(n(m.incidents), "INCIDENT")}</span>` : "");
@@ -172,7 +181,8 @@ async function prepView() {
   <aside class="side">
     ${p.away.length ? `<div class="box"><h2>Time away and on-call</h2><p class="lbl" style="margin:-4px 0 8px">Context for quieter weeks. Not a talking point on its own.</p>
       ${p.away.map((a) => `<div class="bar-l${a.kind === "incident" ? " yellow" : a.kind === "off" ? "" : " blue"}" style="margin-bottom:6px">${a.url ? link(awayText(a), a.url) : esc(awayText(a))}</div>`).join("")}</div>` : ""}
-    <div class="box"><h2>Wins to recognize</h2>${p.wins.length ? `<ul class="clean">${p.wins.map((x) => `<li>${esc(x.text)} <span class="lbl">${esc(fmt(x.date))}</span></li>`).join("")}</ul>` : `<p class="lbl">No wins noted in this window. Add them on the <a href="#p-${m.id}">person page</a>.</p>`}</div>
+    <div class="box"><h2>Wins to recognize</h2>${p.wins.length ? `<ul class="clean">${p.wins.map((x) => `<li>${esc(x.text)} <span class="lbl">${esc(fmt(x.date))}</span></li>`).join("")}</ul>` : `<p class="lbl">No wins noted in this window. Add them on the <a href="#p-${m.id}">person page</a>.</p>`}
+      ${p.maintenance.merged.length ? `<div class="lbl" style="margin-top:10px">Maintenance merged</div>${maintList(p.maintenance.merged, 6)}` : ""}</div>
     <div class="box"><h2>From daily reports</h2>
       ${r.repeats.map((x) => `<div class="bar-l" style="margin-bottom:8px"><div class="lbl">Repeating · ${x.days} reports · ${esc(fmt(x.first))} → ${esc(fmt(x.last))}</div>“${esc(x.topic)}”</div>`).join("")}
       ${r.blocked.slice(0, 3).map((x) => `<div class="bar-l yellow" style="margin-bottom:8px"><div class="lbl">Blocked · ${plural(x.days, "day")}</div>${esc(x.text)}</div>`).join("")}
@@ -341,16 +351,21 @@ async function personView() {
       <h3 style="margin-top:18px">Goals</h3>
       ${goals.map((g) => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0"><input type="checkbox" data-goal="${g.id}" ${g.status === "done" ? "checked" : ""} aria-label="Done"><span style="flex:1;${g.status === "done" ? "text-decoration:line-through;color:var(--mute)" : ""}">${esc(g.text)}</span><button class="x" data-gdel="${g.id}" aria-label="Remove goal">×</button></div>`).join("") || '<p class="lbl">No goals agreed yet.</p>'}
       <form id="goalForm" style="display:flex;gap:8px;margin-top:8px"><input type="text" id="goalText" placeholder="Agreed goal" style="flex:1" aria-label="New goal"><button class="btn ghost" type="submit">Add</button></form></div></section>
+  ${rg.maintenance.merged.length || rg.maintenance.reviewed.length ? `<section><div class="rule" style="margin-bottom:6px"><h2 style="margin:0">Maintenance</h2><span class="lbl">security, dependency and cost work GitHub counts hide</span></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><span class="lbl">Merged</span> ${kindCounts(rg.maintenance.counts) || '<span class="lbl">none</span>'} <span class="lbl" style="margin-left:12px">Reviewed</span> ${kindCounts(rg.maintenance.review_counts) || '<span class="lbl">none</span>'}</div>
+    ${maintList(rg.maintenance.merged)}
+    ${rg.maintenance.reviewed.length ? `<details><summary class="lbl">Reviewed (${rg.maintenance.reviewed.length})</summary>${maintList(rg.maintenance.reviewed)}</details>` : ""}</section>` : ""}
   <section><div class="rule" style="margin-bottom:6px"><h2 style="margin:0">Notes, goals and 1:1s</h2></div>
     ${rg.events.slice().reverse().map((e) => `<div class="tl"><span class="mono" style="font-size:12px;color:var(--mute)">${esc(fmt(e.date, { month: "short", day: "numeric", year: "numeric" }))}</span>
       <span><span class="chip ${{ win: "blue", concern: "ask", feedback: "disc", goal: "dark", ...AWAY_CHIP }[e.kind] || ""}">${esc(e.label.toUpperCase())}</span></span><span style="white-space:pre-line">${esc(e.text) || '<span class="lbl">no notes</span>'}${safeUrl(e.url) ? ` ${link(e.kind === "oneonone" ? "Open notes" : "Details", e.url)}` : ""}</span>
       ${KINDS.some(([k]) => k === e.kind) ? `<button class="x" data-del="${e.id}" aria-label="Delete note">${S.confirm === "n" + e.id ? "Delete?" : "×"}</button>` : "<span></span>"}</div>`).join("") || '<p class="lbl">Nothing recorded in this range.</p>'}</section>
   <section><div class="rule" style="margin-bottom:6px"><h2 style="margin:0">Weekly digests</h2><span class="lbl">${plural(digests.length, "week")}</span></div>
-    ${digests.map((d) => `<details class="digest"${d === digests[0] ? " open" : ""}><summary><b>${esc(d.label)}</b> <span class="mono" style="font-size:12px">${n(d.metrics.prs_merged)} merged · ${n(d.metrics.reviews)} reviews · ${n(d.metrics.tasks_done)} tasks</span> ${d.flags.map((f) => `<span class="chip ask">${esc(f)}</span>`).join(" ")} ${awayChips(d.metrics)}</summary>
+    ${digests.map((d) => `<details class="digest"${d === digests[0] ? " open" : ""}><summary><b>${esc(d.label)}</b> <span class="mono" style="font-size:12px">${n(d.metrics.prs_merged)} merged · ${n(d.metrics.reviews)} reviews · ${n(d.metrics.tasks_done)} tasks</span> ${d.flags.map((f) => `<span class="chip ask">${esc(f)}</span>`).join(" ")} ${awayChips(d.metrics)} ${kindCounts(d.metrics.kinds)}</summary>
       <p>${esc(d.summary)}</p>
       ${d.signals.length ? `<div class="lbl">Signals</div><ul class="clean">${d.signals.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
       ${d.questions.length ? `<div class="lbl" style="margin-top:8px">1:1 questions</div><ul class="clean">${d.questions.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
-      ${d.merged.length ? `<div class="lbl" style="margin-top:8px">Merged</div><ul class="clean">${d.merged.map((p) => `<li><span class="lbl">${esc(p.repo)}</span> ${link(p.title, p.url)} <span class="lbl">${n(p.lines)} lines</span></li>`).join("")}</ul>` : ""}
+      ${d.merged.length ? `<div class="lbl" style="margin-top:8px">Merged</div><ul class="clean">${d.merged.map((p) => `<li><span class="lbl">${esc(p.repo)}</span> ${link(p.title, p.url)} <span class="lbl">${n(p.lines)} lines</span> ${kindChips(p.kinds)}</li>`).join("")}</ul>` : ""}
+      ${d.reviewed.some((p) => p.kinds && p.kinds.length) ? `<div class="lbl" style="margin-top:8px">Maintenance reviewed</div>${maintList(d.reviewed.filter((p) => p.kinds && p.kinds.length))}` : ""}
       ${d.open_prs.length ? `<div class="lbl" style="margin-top:8px">Open PRs</div><ul class="clean">${d.open_prs.slice(0, 10).map((p) => `<li><span class="lbl">${esc(p.repo)}</span> ${link(p.title, p.url)} <span class="lbl">${n(p.age_days)}d${p.draft ? " · draft" : ""} · ${n(p.reviews)} reviews</span></li>`).join("")}</ul>` : ""}
       ${d.tasks_done.length ? `<div class="lbl" style="margin-top:8px">Tasks done</div><ul class="clean">${d.tasks_done.map((x) => `<li>${link(x.name, x.url)}</li>`).join("")}</ul>` : ""}
       ${d.tasks_attention.length ? `<div class="lbl" style="margin-top:8px">Tasks needing attention</div><ul class="clean">${d.tasks_attention.map((x) => `<li>${link(x.name, x.url)} <span class="lbl">${esc(x.why)}</span></li>`).join("")}</ul>` : ""}
@@ -379,7 +394,7 @@ async function reviewView() {
         <div class="seg" role="group" aria-label="${t} level">${LEVELS.map((l) => `<button data-lvl="${k}" data-v="${esc(l)}" aria-pressed="${r.level === l}">${esc(l)}</button>`).join("")}</div></div>
       <div style="padding:14px 16px;display:flex;flex-direction:column;gap:8px;flex:1">
         ${ev.thin[k] ? `<div style="border:2px dashed var(--ink);padding:6px 10px;font-size:13px">Thin evidence. Raise it at the next 1:1, or add a note.</div>` : ""}
-        ${ev.evidence[k].map((e) => `<div class="ev"><span class="chip ${{ GitHub: "blue", Task: "dark", Note: "disc", "Daily report": "ask", Trend: "dark", Goal: "dark", "On call": "dark" }[e.src] || ""}">${esc(e.src.toUpperCase())}</span><span>${e.url ? link(e.text, e.url) : esc(e.text)}${e.date ? ` <span class="lbl">${esc(fmt(e.date))}</span>` : ""}</span></div>`).join("")}
+        ${ev.evidence[k].map((e) => `<div class="ev"><span class="chip ${{ GitHub: "blue", Task: "dark", Note: "disc", "Daily report": "ask", Trend: "dark", Goal: "dark", "On call": "dark", Maintenance: "kind-security" }[e.src] || ""}">${esc(e.src.toUpperCase())}</span><span>${e.url ? link(e.text, e.url) : esc(e.text)}${e.date ? ` <span class="lbl">${esc(fmt(e.date))}</span>` : ""}</span></div>`).join("")}
         <label class="f" style="margin-top:auto;padding-top:6px"><span class="lbl">Your words</span><textarea data-rtext="${k}" rows="4" placeholder="Examples and context">${esc(r.text)}</textarea></label></div></article>`; }).join("")}</section>
   <p class="lbl">Levels save when clicked; text saves when you leave the box. Evidence is collected facts; the judgement is yours.</p>`;
 }

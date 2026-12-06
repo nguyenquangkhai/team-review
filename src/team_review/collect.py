@@ -15,7 +15,7 @@ class CollectError(RuntimeError):
 
 
 PR_NODE = """number title url state isDraft createdAt mergedAt closedAt updatedAt
-  additions deletions author { login }
+  additions deletions author { login } headRefName labels(first: 10) { nodes { name } }
   reviews(first: 100) { nodes { author { login } state submittedAt comments { totalCount } } }"""
 
 ISSUE_NODE = """number title url state createdAt closedAt updatedAt
@@ -126,7 +126,8 @@ def summarize(eng, prs, issues, th, lo, hi, now):
     for p in prs:
         author = login_of(p["author"])
         item = {"repo": p["repo"], "title": p["title"], "url": p["url"],
-                "lines": p["additions"] + p["deletions"]}
+                "lines": p["additions"] + p["deletions"], "branch": p.get("headRefName") or "",
+                "labels": [l["name"] for l in (p.get("labels") or {}).get("nodes", [])]}
         if author == me:
             created, merged_at = ts(p["createdAt"]), ts(p["mergedAt"])
             others = [r for r in p["reviews"]["nodes"] if login_of(r["author"]) not in (me, "") and r["submittedAt"]]

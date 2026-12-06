@@ -7,6 +7,7 @@ Start here
 
 Setup
   team-review setup [--org ORG] [--tz +07:00] [--cycle 2026-H2] [--tasks-source S] [--tasks-config JSON] [--tasks-notes T]
+                    [--pr-kinds '{"security": ["pentest"]}']   extra title patterns for maintenance tags
   team-review member list | show LOGIN | add NAME LOGIN [--role R] [--tracker-id ID] | edit LOGIN [...]
                      | remove LOGIN | restore LOGIN | delete LOGIN --yes | add-team TEAM_SLUG [--role R]
   team-review repos list | add REPO... | remove REPO... | suggest [--days 60] [--add]
@@ -40,7 +41,7 @@ from datetime import date
 from importlib.resources import files
 from pathlib import Path
 
-from . import db, discover, paths
+from . import db, discover, kinds, paths
 from .collect import CollectError
 from .context import last_week, render, tracker_state
 from .importer import import_week
@@ -111,6 +112,7 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--tasks-source", choices=["none", "github", "notion", "jira", "linear", "other"])
     st.add_argument("--tasks-config", help="JSON merged into the tracker adapter config")
     st.add_argument("--tasks-notes")
+    st.add_argument("--pr-kinds", help='JSON: extra title regexes per maintenance kind, e.g. {"security": ["pentest"]}')
     for k in ("stale-pr-days", "slow-first-review-hours", "big-pr-lines", "stale-task-days", "stuck-review-days"):
         st.add_argument(f"--{k}", type=int)
 
@@ -211,6 +213,11 @@ def main(argv: list[str] | None = None) -> int:
                     except json.JSONDecodeError as err:
                         sys.exit(f"--tasks-config must be JSON: {err}")
                 values["tasks"] = tasks
+            if a.pr_kinds:
+                try:
+                    values["pr_kinds"] = kinds.validate(json.loads(a.pr_kinds))
+                except (json.JSONDecodeError, ValueError) as err:
+                    sys.exit(f"--pr-kinds: {err}")
             th = {k: getattr(a, k) for k in settings["thresholds"] if getattr(a, k, None)}
             if th:
                 values["thresholds"] = settings["thresholds"] | th

@@ -97,6 +97,8 @@ Ask where the manager keeps **1:1 notes** (e.g. a Notion meeting-notes database)
 ### 7. Thresholds (optional)
 Defaults: stale PR after 5 days, slow first review after 24 h, large PR at 800 lines, stuck in review after 7 days, stale task after 14 days, the same work in 7+ daily reports, a 1:1 every 30 days. Change them only on request, e.g. `team-review setup --stale-pr-days 3`.
 
+**Maintenance tags.** Merged and reviewed PRs are tagged **security**, **deps** (dependency upgrades) or **cost** from their labels, branch names and titles, so upkeep that counts as "just a small PR" shows up in digests and review evidence. If the team marks such work its own way (a ticket prefix, a word like "pentest"), add title patterns: `team-review setup --pr-kinds '{"security": ["pentest"], "cost": ["TK-COST"]}'`, then re-run `team-review backfill` to re-tag past weeks from disk.
+
 ### 8. First digest and handover
 1. Run the [weekly digest](#weekly-digest) for last week, then the [backfill](#backfill) for the rest of the review cycle.
 2. Run `team-review serve` and open http://127.0.0.1:4319.
@@ -126,7 +128,7 @@ Default window: last Monday to Sunday. Files go in `~/.team-review/runs/<monday>
    Only include team members, never other people in the company calendar. The file replaces that week's entries, so write the whole week. Import uses it before the digests: a week with 3+ workdays off doesn't raise "No activity" or "No reviews given", and its automatic summary says why.
 6. **1:1 notes** (if `LOCAL.md` names a source). Find the 1:1 meetings held during the week (or since the last 1:1 imported, if earlier weeks were skipped), map each one to a member by its attendees, and write `runs/<monday>/oneonones.json`, keyed by login: `date`, `url` (the page, which identifies the meeting on re-import), `notes` (3–6 short lines: topics, decisions, feedback given; not the transcript), `followups` (the action items as written, keeping who owns each). Never read or store transcripts. The roster decides who is who: the attendee who is a member is the report. AI meeting notes sometimes swap the speakers (the manager "receives feedback" or owns the report's action items); when the content reads reversed, swap the names in `notes` and `followups` and mention it in your report. Import turns each meeting into a logged 1:1: the talking-point window restarts, open follow-ups carry over, and items the manager already ticked off stay ticked.
 7. **Write `runs/<monday>/text.json`**, keyed by GitHub login. The format is in `src/team_review/importer.py`, and any field you omit falls back to the collected data.
-   - `summary`: 2–4 plain sentences: what they shipped, how they helped others, what's stuck
+   - `summary`: 2–4 plain sentences: what they shipped (name security, dependency or cost work the digest tagged), how they helped others, what's stuck
    - `signals`: the concrete items behind each flag
    - `questions`: 2–3 open, non-accusatory 1:1 questions ("PR #123 has been open 9 days. Anything blocking it?")
    - `discuss`: true when there's no activity (and they weren't away), 3+ stale PRs, work stuck in review, or a sharp change from last week
@@ -159,5 +161,5 @@ The manager usually holds 1:1s monthly (setting `one_on_one_days`, default 30). 
 ## Review prep
 
 1. Find the member in `team-review context`. Read their history with `team-review member show <github-login>` (all digests, notes, goals and the current review draft as JSON).
-2. Draft **Impact / Quality / Collaboration / Growth** for the current cycle. Count on-call and incident work under Impact, and read lower activity in weeks with time away as expected, not as a dip. The app's Review cycle page (`GET /api/members/<id>/evidence?cycle=2026-H2`) gathers the evidence per section and names gaps (weeks without digests, thin sections); use it as your starting point. Each section gets concrete, linked examples from the digests and the manager's notes (wins, concerns, feedback given, 1:1s). Mark where evidence is thin.
+2. Draft **Impact / Quality / Collaboration / Growth** for the current cycle. Count on-call and incident work under Impact, security and dependency upkeep under Quality and cost savings under Impact, and read lower activity in weeks with time away as expected, not as a dip. The app's Review cycle page (`GET /api/members/<id>/evidence?cycle=2026-H2`) gathers the evidence per section and names gaps (weeks without digests, thin sections); use it as your starting point. Each section gets concrete, linked examples from the digests and the manager's notes (wins, concerns, feedback given, 1:1s). Mark where evidence is thin.
 3. Show the draft in chat. Save it in the app only if the manager asks: `team-review review set <github-login> --file draft.json` with `{dimension: {level, text}}`.
