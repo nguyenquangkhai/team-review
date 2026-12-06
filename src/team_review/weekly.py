@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import db, paths
 from .collect import bounds, collect, fetch_all, summarize_week
-from .importer import import_reports, import_week
+from .importer import import_availability, import_one_on_ones, import_reports, import_week
 from .trackers import NotConfigured, TrackerError, fetch_tasks
 
 
@@ -83,14 +83,39 @@ def backfill(conn, start: date, end: date, refetch: bool = False, log: Callable[
         else:
             gh, source = load_json(default_gh_path(since)), "disk"
         text = load_json(default_text_path(since))
+        extras = import_extras(conn, since, until)
         names = import_week(conn, gh, text)
-        reports = import_reports(conn, load_json(default_reports_path(since)))
+        reports = extras["reports"]
         tasks = gh.get("tasks_status", {})
         results.append({"week": since, "until": until, "source": source, "members": len(names), "text": bool(text),
                         "reports": reports, "tasks": tasks.get("message", ""), "agent_should_fetch": bool(tasks.get("agent_should_fetch"))
                         and not any("tasks_done" in v for v in (text or {}).values() if isinstance(v, dict))})
         log(f"  {since}..{until}  {source:<6}  {len(names)} members  text.json {'yes' if text else 'no '}  reports {reports}")
     return results
+
+
+def import_extras(conn, since: str, until: str) -> dict:
+    """Load a week's agent-written side files: daily reports, time away and 1:1 notes.
+    Run it before import_week, so leave weeks don't raise activity flags."""
+    out = {"reports": 0, "availability": 0, "one_on_ones": (0, 0)}
+    if (p := default_reports_path(since)).exists():
+        out["reports"] = import_reports(conn, load_json(p))
+    if (p := default_availability_path(since)).exists():
+        out["availability"] = import_availability(conn, load_json(p), (since, until))
+    if (p := default_oneonones_path(since)).exists():
+        out["one_on_ones"] = import_one_on_ones(conn, load_json(p))
+    return out
+
+
+def describe_extras(x: dict) -> str:
+    bits = []
+    if x["reports"]:
+        bits.append(f"daily reports {x['reports']} days")
+    if x["availability"]:
+        bits.append(f"time away {x['availability']} entries")
+    if any(x["one_on_ones"]):
+        bits.append(f"1:1s {x['one_on_ones'][0]} new, {x['one_on_ones'][1]} updated")
+    return ", ".join(bits)
 
 
 def save(data: dict, path: Path) -> Path:
@@ -109,3 +134,11 @@ def default_text_path(since: str) -> Path:
 
 def default_reports_path(since: str) -> Path:
     return paths.runs_dir(since) / "reports.json"
+
+
+def default_availability_path(since: str) -> Path:
+    return paths.runs_dir(since) / "availability.json"
+
+
+def default_oneonones_path(since: str) -> Path:
+    return paths.runs_dir(since) / "oneonones.json"
