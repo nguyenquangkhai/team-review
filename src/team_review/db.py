@@ -1,4 +1,4 @@
-"""SQLite storage: members, settings, weekly digests, daily activity, daily reports, 1:1s, notes, goals, review drafts."""
+"""SQLite storage: members, settings, weekly digests, daily activity, daily reports, time away, 1:1s, notes, goals, review drafts."""
 
 import json
 import sqlite3
@@ -118,7 +118,19 @@ CREATE TABLE IF NOT EXISTS one_on_ones (
   date TEXT NOT NULL,
   notes TEXT NOT NULL DEFAULT '',
   followups TEXT NOT NULL DEFAULT '[]',
+  url TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'app',
   created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS availability (
+  member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  hours REAL,
+  url TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (member_id, date, kind)
 );
 CREATE TABLE IF NOT EXISTS reviews (
   member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
@@ -151,7 +163,7 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
 def migrate(conn: sqlite3.Connection) -> None:
     """Upgrade databases created by earlier versions (Notion-specific column names).
 
-    New tables (daily_activity, repo_activity, daily_reports, one_on_ones) need no step here: SCHEMA creates
+    New tables (daily_activity, repo_activity, daily_reports, one_on_ones, availability) need no step here: SCHEMA creates
     them with CREATE TABLE IF NOT EXISTS right after this runs. Add a step for any change to an existing table.
     """
     def cols(t):
@@ -162,6 +174,9 @@ def migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE digests RENAME COLUMN notion_url TO link_url")
     if cols("digests") and "prose_source" not in cols("digests"):  # older digests were all agent-written
         conn.execute("ALTER TABLE digests ADD COLUMN prose_source TEXT NOT NULL DEFAULT 'agent'")
+    if cols("one_on_ones") and "url" not in cols("one_on_ones"):  # 1:1s imported from meeting notes
+        conn.execute("ALTER TABLE one_on_ones ADD COLUMN url TEXT NOT NULL DEFAULT ''")
+        conn.execute("ALTER TABLE one_on_ones ADD COLUMN source TEXT NOT NULL DEFAULT 'app'")
     conn.commit()
 
 
@@ -447,12 +462,43 @@ def last_one_on_one(conn, member_id: int) -> dict | None:
     return one_on_one_dict(r) if r else None
 
 
-def add_one_on_one(conn, member_id: int, day: str, notes: str, followups: list[dict]) -> dict:
-    clean = [{"text": f["text"].strip(), "done": bool(f.get("done"))} for f in followups if f.get("text", "").strip()]
+def clean_followups(followups: list[dict]) -> list[dict]:
+    out, seen = [], set()
+    for f in followups:
+        text = f.get("text", "").strip()
+        if text and text.lower() not in seen:
+            seen.add(text.lower())
+            out.append({"text": text, "done": bool(f.get("done"))})
+    return out
+
+
+def add_one_on_one(conn, member_id: int, day: str, notes: str, followups: list[dict], url: str = "", source: str = "app") -> dict:
     with tx(conn):
-        cur = conn.execute("INSERT INTO one_on_ones(member_id, date, notes, followups, created_at) VALUES(?,?,?,?,?)",
-                           (member_id, day, notes, json.dumps(clean, ensure_ascii=False), now()))
+        cur = conn.execute("INSERT INTO one_on_ones(member_id, date, notes, followups, url, source, created_at) VALUES(?,?,?,?,?,?,?)",
+                           (member_id, day, notes, json.dumps(clean_followups(followups), ensure_ascii=False), url, source, now()))
     return one_on_one_dict(conn.execute("SELECT * FROM one_on_ones WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+
+def upsert_imported_one_on_one(conn, member_id: int, day: str, notes: str, followups: list[str], url: str, source: str) -> tuple[dict, bool]:
+    """Add or refresh a 1:1 read from meeting notes. Returns (row, created).
+
+    Matched by `url`, else by a 1:1 logged in the app on the same day. Follow-ups merge by text, so items the
+    manager already ticked off stay ticked and nothing is removed. A new 1:1 carries over the open follow-ups
+    of the 1:1 before it, like logging one in the app.
+    """
+    r = conn.execute("SELECT * FROM one_on_ones WHERE member_id = ? AND url = ? AND url != ''", (member_id, url)).fetchone() or \
+        conn.execute("SELECT * FROM one_on_ones WHERE member_id = ? AND date = ? AND url = '' ORDER BY id LIMIT 1", (member_id, day)).fetchone()
+    fresh = [{"text": t, "done": False} for t in followups]
+    if r:
+        old = one_on_one_dict(r)
+        merged = clean_followups(old["followups"] + fresh)
+        with tx(conn):
+            conn.execute("UPDATE one_on_ones SET date = ?, notes = ?, followups = ?, url = ?, source = ? WHERE id = ?",
+                         (day, notes or old["notes"], json.dumps(merged, ensure_ascii=False), url, source, old["id"]))
+        return one_on_one_dict(conn.execute("SELECT * FROM one_on_ones WHERE id = ?", (old["id"],)).fetchone()), False
+    prev = conn.execute("SELECT * FROM one_on_ones WHERE member_id = ? AND date < ? ORDER BY date DESC, id DESC LIMIT 1", (member_id, day)).fetchone()
+    carried = [f for f in (one_on_one_dict(prev)["followups"] if prev else []) if not f["done"]]
+    return add_one_on_one(conn, member_id, day, notes, carried + fresh, url, source), True
 
 
 def set_followups(conn, one_on_one_id: int, followups: list[dict]) -> None:
@@ -463,3 +509,50 @@ def set_followups(conn, one_on_one_id: int, followups: list[dict]) -> None:
 def delete_one_on_one(conn, one_on_one_id: int) -> None:
     with tx(conn):
         conn.execute("DELETE FROM one_on_ones WHERE id = ?", (one_on_one_id,))
+
+
+# ---- time away: leave, on-call, incidents ---------------------------------
+
+AWAY_KINDS = ("off", "oncall", "incident", "other")
+
+
+def put_availability(conn, member_id: int, entries: list[dict], replace: tuple[str, str] | None = None) -> int:
+    """Upsert time-away entries ({date, kind, note, hours, url}). With `replace` (start, end), the member's
+    entries in that range are cleared first, so a re-written run file drops days that were removed."""
+    rows = []
+    for e in entries:
+        kind = e.get("kind", "off")
+        if kind not in AWAY_KINDS:
+            raise ValueError(f"kind must be one of {', '.join(AWAY_KINDS)}, got {kind!r}")
+        hours = e.get("hours")
+        rows.append((member_id, e["date"][:10], kind, e.get("note", ""), float(hours) if hours is not None else None, e.get("url", ""), now()))
+    with tx(conn):
+        if replace:
+            conn.execute("DELETE FROM availability WHERE member_id = ? AND date BETWEEN ? AND ?", (member_id, *replace))
+        conn.executemany("""INSERT INTO availability(member_id, date, kind, note, hours, url, updated_at) VALUES(?,?,?,?,?,?,?)
+                            ON CONFLICT(member_id, date, kind) DO UPDATE SET note = excluded.note, hours = excluded.hours,
+                            url = excluded.url, updated_at = excluded.updated_at""", rows)
+    return len(rows)
+
+
+def availability_between(conn, member_id: int, start: str, end: str) -> list[dict]:
+    return [dict(r) for r in conn.execute("SELECT date, kind, note, hours, url FROM availability WHERE member_id = ? AND date BETWEEN ? AND ? "
+                                          "ORDER BY date, kind", (member_id, start, end))]
+
+
+OFF_REPORT = "Non Working Day"
+FULL_DAY_HOURS = 6
+
+
+def days_off(conn, member_id: int, start: str, end: str) -> dict[str, float]:
+    """Workdays off in [start, end], from time-away entries and daily reports marked non-working.
+    A day counts 1, or 0.5 when only part of it was off (hours below FULL_DAY_HOURS)."""
+    out: dict[str, float] = {}
+    for r in conn.execute("SELECT date FROM daily_reports WHERE member_id = ? AND date BETWEEN ? AND ? AND status = ?",
+                          (member_id, start, end, OFF_REPORT)):
+        out[r["date"]] = 1.0
+    for r in conn.execute("SELECT date, hours FROM availability WHERE member_id = ? AND date BETWEEN ? AND ? AND kind = 'off'",
+                          (member_id, start, end)):
+        part = 0.5 if r["hours"] is not None and r["hours"] < FULL_DAY_HOURS else 1.0
+        out[r["date"]] = max(out.get(r["date"], 0), part)
+    return {d: v for d, v in out.items() if date.fromisoformat(d).weekday() < 5}
