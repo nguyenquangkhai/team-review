@@ -27,6 +27,30 @@ REPORTS file format (daily reports, e.g. from Notion), keyed by GitHub login:
   ]
 }
 A status-only entry keeps text imported earlier for that day.
+
+AVAILABILITY file format (time away and invisible work, e.g. from a leave calendar, on-call schedule or
+incident tool), keyed by GitHub login:
+{
+  "<login>": [
+    {"date": "2026-12-01", "kind": "off", "note": "Annual leave"},                # whole day off
+    {"date": "2026-12-02", "kind": "off", "hours": 4, "note": "Half day"},        # part of a day
+    {"date": "2026-12-03", "kind": "oncall", "note": "Primary on-call"},
+    {"date": "2026-12-03", "kind": "incident", "note": "SEV2: API latency", "url": "https://..."},
+    {"date": "2026-12-04", "kind": "other", "note": "Interview loop, 3 h"}
+  ]
+}
+Kinds: off, oncall, incident, other. Import it before the week's digests: a week with 3+ workdays off
+drops the "No activity" and "No reviews given" flags and isn't marked to discuss.
+
+ONEONONES file format (1:1 meeting notes, e.g. a Notion meeting-notes database), keyed by GitHub login:
+{
+  "<login>": [
+    {"date": "2026-12-04", "url": "https://...",               # the url identifies the meeting on re-import
+     "notes": "Short summary: topics, decisions, feedback given",
+     "followups": ["Son: list Table improvements for next time", "Khai: ..."]}
+  ]
+}
+Re-importing a meeting updates its notes and adds new follow-ups; follow-ups already ticked off stay ticked.
 """
 
 import json
@@ -44,6 +68,8 @@ FLAG_RULES = [
 ]
 
 TASK_FLAGS = {"Overdue tasks", "Stuck in review", "Stale tasks"}
+LEAVE_DAYS = 3                                     # workdays off that make it a leave week
+LEAVE_QUIET_FLAGS = {"No activity", "No reviews given"}  # expected in a leave week, so not raised
 
 
 def week_label(since: str, until: str) -> str:
@@ -52,7 +78,18 @@ def week_label(since: str, until: str) -> str:
     return f"W{d0.isocalendar().week} ({d0:%b} {d0.day}–{end})"
 
 
-def auto_summary(name: str, g: dict, tasks_done: list, attention: list) -> str:
+def away_note(off: float, oncall: int, incidents: int) -> str:
+    bits = []
+    if off:
+        bits.append(f"{off:g} workday{'s' * (off != 1)} off")
+    if oncall:
+        bits.append(f"on call {oncall} day{'s' * (oncall != 1)}")
+    if incidents:
+        bits.append(f"{incidents} incident{'s' * (incidents != 1)}")
+    return ", ".join(bits)
+
+
+def auto_summary(name: str, g: dict, tasks_done: list, attention: list, away: str = "") -> str:
     """Plain factual summary used when no agent-written summary exists (e.g. unattended runs)."""
     m = g["metrics"]
     parts = []
@@ -70,7 +107,7 @@ def auto_summary(name: str, g: dict, tasks_done: list, attention: list) -> str:
         rest.append(f"{m['prs_stale']} PR{'s' * (m['prs_stale'] != 1)} open for a while")
     if attention:
         rest.append(f"{len(attention)} task{'s' * (len(attention) != 1)} needing attention")
-    return first + (f" Watch: {', '.join(rest)}." if rest else "")
+    return first + (f" Context: {away}." if away else "") + (f" Watch: {', '.join(rest)}." if rest else "")
 
 
 def import_week(conn, gh: dict, text: dict) -> list[str]:
@@ -98,6 +135,13 @@ def import_week(conn, gh: dict, text: dict) -> list[str]:
         mt = g["metrics"]
         flags = ({lab for f in g["flags"] for key, lab in FLAG_RULES if key in f}
                  | set(tr.get("flags", [])) | set(t.get("flags", [])))
+        off = sum(db.days_off(conn, m["id"], since, until).values())
+        away = db.availability_between(conn, m["id"], since, until)
+        oncall = len({a["date"] for a in away if a["kind"] == "oncall"})
+        incidents = sum(1 for a in away if a["kind"] == "incident")
+        leave_week = off >= LEAVE_DAYS
+        if leave_week:
+            flags -= LEAVE_QUIET_FLAGS
         db.upsert_digest(
             conn, m["id"], since, until, label, prose_source="agent" if t.get("summary") else "auto",
             metrics={
@@ -108,10 +152,11 @@ def import_week(conn, gh: dict, text: dict) -> list[str]:
                 "overdue_tasks": sum(1 for a in attention if a.get("why", "").startswith("due")),
                 "avg_cycle_hours": mt["avg_cycle_hours"], "avg_first_review_hours": mt["avg_first_review_hours"],
                 "median_pr_lines": mt["median_pr_lines"],
+                "days_off": off, "oncall_days": oncall, "incidents": incidents,
             },
             flags=sorted(flags),
-            summary=t.get("summary") or auto_summary(m["name"], g, tasks_done, attention),
-            signals=t.get("signals", g["flags"]),
+            summary=t.get("summary") or auto_summary(m["name"], g, tasks_done, attention, away_note(off, oncall, incidents)),
+            signals=t.get("signals", [f for f in g["flags"] if not (leave_week and "No GitHub activity" in f)]),
             questions=t.get("questions", []),
             merged=[{k: p[k] for k in ("repo", "title", "url", "lines", "cycle_hours")} for p in g["merged"]],
             open_prs=sorted(({"repo": p["repo"], "title": p["title"], "url": p["url"], "age_days": round(p["age_days"]),
@@ -121,7 +166,7 @@ def import_week(conn, gh: dict, text: dict) -> list[str]:
             tasks_done=tasks_done,
             tasks_attention=attention,
             link_url=t.get("link_url") or t.get("notion_url", ""),
-            discuss=t.get("discuss", "No activity" in flags),
+            discuss=t.get("discuss", "No activity" in flags and not leave_week),
         )
         db.put_week_activity(conn, m["id"], since, until, g.get("daily", {}), tasks_done, g.get("areas", {}))
         done.append(m["name"])
@@ -143,3 +188,29 @@ def import_reports(conn, data: dict) -> int:
             db.put_report(conn, m["id"], d["date"], d.get("status", ""), d.get("url", ""), **text)
             n += 1
     return n
+
+
+def by_member(conn, data: dict):
+    members = {m["github"].lower(): m for m in db.list_members(conn, include_archived=True)}
+    for login, items in data.items():
+        m = members.get(login.lower())
+        if m:
+            yield m, items
+
+
+def import_availability(conn, data: dict, window: tuple[str, str] | None = None) -> int:
+    """Load time away. With a week `window`, each listed member's entries in that week are replaced."""
+    return sum(db.put_availability(conn, m["id"], items, replace=window) for m, items in by_member(conn, data))
+
+
+def import_one_on_ones(conn, data: dict, source: str = "notes") -> tuple[int, int]:
+    """Load 1:1s from meeting notes. Returns (created, updated). Oldest first, so follow-ups carry forward."""
+    created = updated = 0
+    for m, items in by_member(conn, data):
+        for o in sorted(items, key=lambda x: x["date"]):
+            fus = [f if isinstance(f, str) else f.get("text", "") for f in o.get("followups", [])]
+            _, new = db.upsert_imported_one_on_one(conn, m["id"], o["date"][:10], o.get("notes", "").strip(),
+                                                   [f.strip() for f in fus if f.strip()], o.get("url", ""), o.get("source", source))
+            created += new
+            updated += not new
+    return created, updated

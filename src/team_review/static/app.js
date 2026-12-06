@@ -27,6 +27,8 @@ const fmt = (s, o = { month: "short", day: "numeric" }) => (s ? D(s).toLocaleDat
 const fmtDay = (s) => fmt(s, { weekday: "short", month: "short", day: "numeric" });
 const mondayOf = (s) => { const d = D(s); return addDays(s, -((d.getDay() + 6) % 7)); };
 const plural = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
+const awayText = (a) => `${a.label}${a.note ? `: ${a.note}` : ""} · ${a.days > 1 ? `${fmt(a.first)}–${fmt(a.last)} (${a.days} days)` : fmt(a.first)}`;
+const AWAY_CHIP = { "away-off": "", "away-oncall": "dark", "away-incident": "ask", "away-other": "" };
 const median = (xs) => { const a = xs.filter((x) => x != null).sort((p, q) => p - q); return a.length ? a[Math.floor(a.length / 2)] : 0; };
 
 function toast(m) { const t = $("toast"); t.textContent = m; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => (t.hidden = true), 2600); }
@@ -100,7 +102,8 @@ async function checkinView() {
     <div class="qtop"><span class="qname">${esc(r.member.name)}</span><span class="due${r.days_until_due <= 3 ? " now" : ""}">${dueLabel(r)}</span></div>
     <div class="lbl">${r.last ? `last 1:1 ${esc(fmt(r.last))}` : "no 1:1 logged yet"} · ${plural(r.weeks.length, "wk")} of data</div>
     <div class="sqs" role="img" aria-label="${r.weeks.map((w) => `${w.label}: ${w.status}`).join(", ") || "no weeks"}">${sqs(r.weeks)}</div>
-    <div><b>${r.points}</b> talking point${r.points === 1 ? "" : "s"}${r.top.length ? ` · ${esc(r.top.join(", "))}` : ""}</div></a>`).join("")}</div>
+    <div><b>${r.points}</b> talking point${r.points === 1 ? "" : "s"}${r.top.length ? ` · ${esc(r.top.join(", "))}` : ""}</div>
+    ${r.away.length ? `<div class="lbl">${r.away.map((a) => esc(awayText(a))).join(" · ")}</div>` : ""}</a>`).join("")}</div>
   <div style="margin-top:16px">${legend}</div></section>
   <section class="row"><div class="grow"><h2>Weeks since each 1:1</h2><div class="scroll"><table class="t top"><thead><tr><th>PERSON</th><th>WEEKS (PRS MERGED / REVIEWS)</th><th>DAILY REPORTS</th></tr></thead><tbody>
     ${rows.map((r) => `<tr><td><a href="#p-${r.member.id}" style="font-weight:600;color:var(--ink)">${esc(r.member.name)}</a><div class="lbl">${esc(r.member.role)}</div></td>
@@ -117,6 +120,11 @@ async function checkinView() {
   </div></aside></section>`;
 }
 
+function awayChips(m) {
+  return (n(m.days_off) ? `<span class="chip hatch">${n(m.days_off)}D OFF</span>` : "") + (n(m.oncall_days) ? `<span class="chip dark">ON CALL ${n(m.oncall_days)}D</span>` : "")
+    + (n(m.incidents) ? `<span class="chip dark">${plural(n(m.incidents), "INCIDENT")}</span>` : "");
+}
+
 async function weekView() {
   if (!S.week) return `<section class="hero"><div><h1>One week</h1><p class="lede">No digests yet. Ask your agent to run the weekly digest.</p></div>${modeSeg()}</section>`;
   const { digests } = await api("GET", `/api/team/${S.week}`);
@@ -126,7 +134,7 @@ async function weekView() {
   <div class="scroll"><table class="t top"><thead><tr><th>PERSON</th><th>MERGED</th><th>REVIEWS</th><th>TASKS</th><th>FLAGS</th><th>SUMMARY</th><th>1:1</th></tr></thead><tbody>
   ${rows.map(({ m, d }) => `<tr><td><a href="#p-${m.id}" style="font-weight:600;color:var(--ink)">${esc(m.name)}</a></td>
     <td class="mono">${d ? n(d.metrics.prs_merged) : "–"}</td><td class="mono">${d ? n(d.metrics.reviews) : "–"}</td><td class="mono">${d ? n(d.metrics.tasks_done) + n(d.metrics.issues_closed) : "–"}</td>
-    <td><div class="flags">${d ? d.flags.map((f) => `<span class="chip ask">${esc(f)}</span>`).join("") : '<span class="chip">no digest</span>'}</div></td>
+    <td><div class="flags">${d ? d.flags.map((f) => `<span class="chip ask">${esc(f)}</span>`).join("") + awayChips(d.metrics) : '<span class="chip">no digest</span>'}</div></td>
     <td style="max-width:420px">${d ? esc(d.summary) : ""}</td>
     <td>${d ? `<button class="btn small ${d.discuss ? "" : "ghost"}" data-disc="${d.id}" data-v="${d.discuss}" aria-pressed="${d.discuss}">${d.discuss ? "Discuss" : "Mark"}</button>` : ""}</td></tr>`).join("")}
   </tbody></table></div>`;
@@ -149,11 +157,11 @@ async function prepView() {
     <p class="lede">${last ? `Since the last 1:1 on ${esc(fmt(last.date))}` : `Last ${w.cadence} days (no 1:1 logged yet)`} · ${plural(p.weeks.length, "week")} of data · ${plural(r.filed, "daily report")}</p></div>
     <a class="btn ghost" href="#p-${m.id}">Full cycle view →</a></section>
   ${p.weeks.length ? `<section class="weekstrip" aria-label="Weeks in this window">${p.weeks.map((k) => `<div class="${k.status}"><div class="lbl">${esc(k.label)}</div>
-    <div class="mono" style="font-size:22px;font-weight:500">${n(k.merged)} / ${n(k.reviews)}</div><div style="font-size:12px;color:var(--ink2)">PRs / reviews · ${esc(k.status)}</div>
+    <div class="mono" style="font-size:22px;font-weight:500">${n(k.merged)} / ${n(k.reviews)}</div><div style="font-size:12px;color:var(--ink2)">PRs / reviews · ${esc(k.status)}</div>${k.away ? `<div class="lbl">${esc(k.away)}</div>` : ""}
     <button class="btn small ${k.discuss ? "" : "ghost"}" style="margin-top:6px" data-disc="${k.id}" data-v="${k.discuss}" aria-pressed="${k.discuss}">${k.discuss ? "Discuss ✓" : "Mark to discuss"}</button></div>`).join("")}</section>`
     : `<p class="empty">No weekly digests in this window yet.</p>`}
   <section class="row"><div class="grow" style="display:flex;flex-direction:column;gap:24px">
-    <div><h2>Follow-ups${last ? ` from ${esc(fmt(last.date))}` : ""}</h2>
+    <div><h2>Follow-ups${last ? ` from ${esc(fmt(last.date))}` : ""}</h2>${last && safeUrl(last.url) ? `<p class="lbl" style="margin:-4px 0 10px">${link("Open meeting notes", last.url)}</p>` : ""}
       ${last && last.followups.length ? last.followups.map((f, i) => `<label style="display:flex;gap:10px;align-items:flex-start;margin-bottom:6px"><input type="checkbox" data-fu="${i}" ${f.done ? "checked" : ""}><span style="${f.done ? "text-decoration:line-through;color:var(--mute)" : ""}">${esc(f.text)}</span></label>`).join("")
         : '<p class="lbl">No follow-ups recorded.</p>'}</div>
     <div><h2>Talking points</h2><p style="font-size:13px;color:var(--ink2);margin:-4px 0 12px">Weekly flags merged into one item each. Squares show the weeks it appeared.</p>
@@ -162,6 +170,8 @@ async function prepView() {
     ${p.weeks.length ? `<div><h2>Weekly summaries</h2>${p.weeks.slice().reverse().map((k) => `<div class="digest"><div class="lbl">${esc(k.label)}</div>${esc(k.summary)}</div>`).join("")}</div>` : ""}
   </div>
   <aside class="side">
+    ${p.away.length ? `<div class="box"><h2>Time away and on-call</h2><p class="lbl" style="margin:-4px 0 8px">Context for quieter weeks. Not a talking point on its own.</p>
+      ${p.away.map((a) => `<div class="bar-l${a.kind === "incident" ? " yellow" : a.kind === "off" ? "" : " blue"}" style="margin-bottom:6px">${a.url ? link(awayText(a), a.url) : esc(awayText(a))}</div>`).join("")}</div>` : ""}
     <div class="box"><h2>Wins to recognize</h2>${p.wins.length ? `<ul class="clean">${p.wins.map((x) => `<li>${esc(x.text)} <span class="lbl">${esc(fmt(x.date))}</span></li>`).join("")}</ul>` : `<p class="lbl">No wins noted in this window. Add them on the <a href="#p-${m.id}">person page</a>.</p>`}</div>
     <div class="box"><h2>From daily reports</h2>
       ${r.repeats.map((x) => `<div class="bar-l" style="margin-bottom:8px"><div class="lbl">Repeating · ${x.days} reports · ${esc(fmt(x.first))} → ${esc(fmt(x.last))}</div>“${esc(x.topic)}”</div>`).join("")}
@@ -176,6 +186,7 @@ async function prepView() {
       <label class="f">Notes<textarea id="logNotes" rows="5" placeholder="What you agreed, feedback given"></textarea></label>
       <label class="f">New follow-ups, one per line<textarea id="logFu" rows="3" placeholder="Hand off some reviews to Casey"></textarea></label>
       ${p.followups.length ? `<p class="lbl" style="margin:0">${plural(p.followups.length, "open follow-up")} carry over automatically.</p>` : ""}
+      <p class="lbl" style="margin:0">1:1s in your meeting-notes database are imported during the weekly digest; log here only if you keep notes elsewhere.</p>
       <button class="btn" type="submit">Log 1:1 and start a new window</button></form>
   </aside></section>`;
 }
@@ -199,7 +210,9 @@ function calendar(rg) {
   const vals = weekly ? weeks.map((w) => w.days.reduce((a, d) => a + total(d), 0)) : rg.days.map(total);
   const max = Math.max(1, ...vals);
   const lvl = (v) => (v <= 0 ? 0 : v / max <= 0.25 ? 1 : v / max <= 0.5 ? 2 : v / max <= 0.75 ? 3 : 4);
-  const cls = (d) => d.date > t ? "fut" : d.off ? "off" : d.blocked ? "blk" : d.repeat ? "rep" : "c" + lvl(total(d));
+  const cls = (d) => (d.date > t ? "fut" : d.off ? "off" : d.blocked ? "blk" : d.repeat ? "rep" : "c" + lvl(total(d)))
+    + (d.part_off ? " half" : "") + (d.away && d.away.length ? " oc" : "");
+  const awayLbl = (d) => (d.away_note ? `, ${d.away_note}` : "") + (d.part_off ? ", part of the day off" : "") + (d.away || []).map((a) => `, ${a.kind === "oncall" ? "on call" : a.kind}${a.note ? ` (${a.note})` : ""}`).join("");
   const mlabel = (w) => (D(w.mon).getDate() <= 7 || w === weeks[0] ? fmt(w.mon, { month: "short" }).toUpperCase() : "");
   const cols = `34px repeat(${weeks.length}, minmax(0, 1fr))`;
   if (weekly) {
@@ -213,7 +226,7 @@ function calendar(rg) {
     html += `<span class="dl"${wd > 4 ? ' style="line-height:9px;font-size:9px"' : ""}>${names[wd]}</span>`;
     for (const w of weeks) {
       const d = w.days.find((x) => x.weekday === wd);
-      html += d ? `<button class="cell ${cls(d)}${wd > 4 ? " we" : ""}${S.selDay === d.date ? " sel" : ""}" data-day="${d.date}" ${d.date > t ? "disabled" : ""} aria-label="${esc(fmtDay(d.date))}${d.off ? ", non-working day" : `, ${total(d)} activity`}${d.blocked ? ", blocked" : ""}${d.repeat ? ", repeating item" : ""}"></button>` : "<span></span>";
+      html += d ? `<button class="cell ${cls(d)}${wd > 4 ? " we" : ""}${S.selDay === d.date ? " sel" : ""}" data-day="${d.date}" ${d.date > t ? "disabled" : ""} aria-label="${esc(fmtDay(d.date))}${d.off ? ", day off" : `, ${total(d)} activity`}${esc(awayLbl(d))}${d.blocked ? ", blocked" : ""}${d.repeat ? ", repeating item" : ""}"></button>` : "<span></span>";
     }
   }
   return html + "</div>";
@@ -226,6 +239,7 @@ function dayPanel() {
   const a = x.activity || {}, r = x.report;
   return `<div class="lbl">Selected day</div><h2 style="font-size:26px">${esc(fmtDay(x.date))}</h2>
     <div class="mono" style="display:flex;gap:18px;flex-wrap:wrap;font-size:13px"><span><b style="font-size:20px">${n(a.merged)}</b> merged</span><span><b style="font-size:20px">${n(a.reviews)}</b> reviews</span><span><b style="font-size:20px">${n(a.tasks_done)}</b> tasks</span><span><b style="font-size:20px">${n(a.opened)}</b> opened</span></div>
+    ${(x.away || []).length ? `<div style="margin-top:10px;font-size:13px">${x.away.map((a) => `<div class="bar-l${a.kind === "incident" ? " yellow" : a.kind === "off" ? "" : " blue"}" style="border-left-width:5px;margin-bottom:4px"><span class="lbl">${esc({ off: "Off", oncall: "On call", incident: "Incident", other: "Away" }[a.kind] || a.kind)}${a.hours != null ? ` · ${a.hours} h` : ""}</span> ${a.url ? link(a.note || "details", a.url) : esc(a.note)}</div>`).join("")}</div>` : ""}
     <div style="background:var(--wash);padding:10px 12px;font-size:13px;margin-top:10px">
       <div class="lbl" style="margin-bottom:4px">Daily report${r ? ` · ${esc(r.status)}` : ""} · only what GitHub doesn't show</div>
       ${!r ? "No daily report for this day." : !r.has_text ? `Status only (text not imported).${safeUrl(r.url) ? ` ${link("Open report", r.url)}` : ""}` : `
@@ -304,7 +318,7 @@ async function personView() {
   return `${pills("p")}
   <section class="hero"><div><div class="lbl">${esc(m.role || "Team member")} · ${esc(fmt(start, { month: "short", day: "numeric", year: "numeric" }))} – ${esc(fmt(end, { month: "short", day: "numeric", year: "numeric" }))}</div>
     <h1>${esc(m.name)}</h1>
-    <p class="lede mono" style="font-size:13px">${cov.weeks}/${cov.weeks_total} WEEKS · ${plural(cov.reports, "DAILY REPORT").toUpperCase()} · ${plural(rg.one_on_ones.length, "1:1").toUpperCase()} · ${plural(goals.length, "GOAL").toUpperCase()}</p></div>
+    <p class="lede mono" style="font-size:13px">${cov.weeks}/${cov.weeks_total} WEEKS · ${plural(cov.reports, "DAILY REPORT").toUpperCase()} · ${plural(rg.one_on_ones.length, "1:1").toUpperCase()} · ${plural(goals.length, "GOAL").toUpperCase()}${cov.off_days ? ` · ${cov.off_days} DAYS OFF` : ""}${cov.oncall_days ? ` · ON CALL ${cov.oncall_days} DAYS` : ""}</p></div>
     <div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn ghost" href="#o-${m.id}">Prep 1:1</a><a class="btn" href="#r-${m.id}">Review draft</a></div></section>
   <section style="display:flex;flex-wrap:wrap;gap:12px;align-items:end">
     <div class="seg" role="group" aria-label="Range">${PRESETS.map(([k, t]) => `<button data-preset="${k}" aria-pressed="${S.preset === k}">${t}</button>`).join("")}</div>
@@ -314,7 +328,7 @@ async function personView() {
     <div class="box grow" style="display:flex;flex-direction:column;gap:12px"><div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:baseline"><h2 style="margin:0">Every workday</h2><span class="lbl">PRs merged + reviews + tasks done · click a day</span></div>
       ${calendar(rg)}
       <div class="legend"><span>LESS <i class="sw" style="background:var(--blue0)"></i><i class="sw" style="background:var(--blue1)"></i><i class="sw" style="background:var(--blue2)"></i><i class="sw" style="background:var(--blue3)"></i><i class="sw" style="background:var(--blue4)"></i> MORE</span>
-        <span><i class="sw hatch" style="box-shadow:inset 0 0 0 1px #a8a8bc"></i>NON-WORKING DAY</span><span><i class="sw" style="background:var(--yellow)"></i>BLOCKED</span><span><i class="sw" style="background:var(--pink)"></i>REPEATING ITEM</span></div></div>
+        <span><i class="sw hatch" style="box-shadow:inset 0 0 0 1px #a8a8bc"></i>DAY OFF</span><span><i class="sw" style="background:var(--blue0);box-shadow:inset 0 -4px 0 var(--ink)"></i>ON CALL / INCIDENT</span><span><i class="sw" style="background:var(--yellow)"></i>BLOCKED</span><span><i class="sw" style="background:var(--pink)"></i>REPEATING ITEM</span></div></div>
     <div class="box blue side" style="gap:6px" id="dayPanel">${dayPanel()}</div>
   </section>
   <section style="display:flex;flex-direction:column;gap:14px"><div class="rule"><h2 style="margin:0">Week by week</h2><span class="lbl">dashed = ${esc(m.name.split(" ")[0])}'s own median · ▲ = 1:1</span></div>${seriesHtml(rg)}</section>
@@ -329,10 +343,10 @@ async function personView() {
       <form id="goalForm" style="display:flex;gap:8px;margin-top:8px"><input type="text" id="goalText" placeholder="Agreed goal" style="flex:1" aria-label="New goal"><button class="btn ghost" type="submit">Add</button></form></div></section>
   <section><div class="rule" style="margin-bottom:6px"><h2 style="margin:0">Notes, goals and 1:1s</h2></div>
     ${rg.events.slice().reverse().map((e) => `<div class="tl"><span class="mono" style="font-size:12px;color:var(--mute)">${esc(fmt(e.date, { month: "short", day: "numeric", year: "numeric" }))}</span>
-      <span><span class="chip ${{ win: "blue", concern: "ask", feedback: "disc", goal: "dark" }[e.kind] || ""}">${esc(e.label.toUpperCase())}</span></span><span>${esc(e.text) || '<span class="lbl">no notes</span>'}</span>
+      <span><span class="chip ${{ win: "blue", concern: "ask", feedback: "disc", goal: "dark", ...AWAY_CHIP }[e.kind] || ""}">${esc(e.label.toUpperCase())}</span></span><span style="white-space:pre-line">${esc(e.text) || '<span class="lbl">no notes</span>'}${safeUrl(e.url) ? ` ${link(e.kind === "oneonone" ? "Open notes" : "Details", e.url)}` : ""}</span>
       ${KINDS.some(([k]) => k === e.kind) ? `<button class="x" data-del="${e.id}" aria-label="Delete note">${S.confirm === "n" + e.id ? "Delete?" : "×"}</button>` : "<span></span>"}</div>`).join("") || '<p class="lbl">Nothing recorded in this range.</p>'}</section>
   <section><div class="rule" style="margin-bottom:6px"><h2 style="margin:0">Weekly digests</h2><span class="lbl">${plural(digests.length, "week")}</span></div>
-    ${digests.map((d) => `<details class="digest"${d === digests[0] ? " open" : ""}><summary><b>${esc(d.label)}</b> <span class="mono" style="font-size:12px">${n(d.metrics.prs_merged)} merged · ${n(d.metrics.reviews)} reviews · ${n(d.metrics.tasks_done)} tasks</span> ${d.flags.map((f) => `<span class="chip ask">${esc(f)}</span>`).join(" ")}</summary>
+    ${digests.map((d) => `<details class="digest"${d === digests[0] ? " open" : ""}><summary><b>${esc(d.label)}</b> <span class="mono" style="font-size:12px">${n(d.metrics.prs_merged)} merged · ${n(d.metrics.reviews)} reviews · ${n(d.metrics.tasks_done)} tasks</span> ${d.flags.map((f) => `<span class="chip ask">${esc(f)}</span>`).join(" ")} ${awayChips(d.metrics)}</summary>
       <p>${esc(d.summary)}</p>
       ${d.signals.length ? `<div class="lbl">Signals</div><ul class="clean">${d.signals.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
       ${d.questions.length ? `<div class="lbl" style="margin-top:8px">1:1 questions</div><ul class="clean">${d.questions.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
@@ -365,7 +379,7 @@ async function reviewView() {
         <div class="seg" role="group" aria-label="${t} level">${LEVELS.map((l) => `<button data-lvl="${k}" data-v="${esc(l)}" aria-pressed="${r.level === l}">${esc(l)}</button>`).join("")}</div></div>
       <div style="padding:14px 16px;display:flex;flex-direction:column;gap:8px;flex:1">
         ${ev.thin[k] ? `<div style="border:2px dashed var(--ink);padding:6px 10px;font-size:13px">Thin evidence. Raise it at the next 1:1, or add a note.</div>` : ""}
-        ${ev.evidence[k].map((e) => `<div class="ev"><span class="chip ${{ GitHub: "blue", Task: "dark", Note: "disc", "Daily report": "ask", Trend: "dark", Goal: "dark" }[e.src] || ""}">${esc(e.src.toUpperCase())}</span><span>${e.url ? link(e.text, e.url) : esc(e.text)}${e.date ? ` <span class="lbl">${esc(fmt(e.date))}</span>` : ""}</span></div>`).join("")}
+        ${ev.evidence[k].map((e) => `<div class="ev"><span class="chip ${{ GitHub: "blue", Task: "dark", Note: "disc", "Daily report": "ask", Trend: "dark", Goal: "dark", "On call": "dark" }[e.src] || ""}">${esc(e.src.toUpperCase())}</span><span>${e.url ? link(e.text, e.url) : esc(e.text)}${e.date ? ` <span class="lbl">${esc(fmt(e.date))}</span>` : ""}</span></div>`).join("")}
         <label class="f" style="margin-top:auto;padding-top:6px"><span class="lbl">Your words</span><textarea data-rtext="${k}" rows="4" placeholder="Examples and context">${esc(r.text)}</textarea></label></div></article>`; }).join("")}</section>
   <p class="lbl">Levels save when clicked; text saves when you leave the box. Evidence is collected facts; the judgement is yours.</p>`;
 }

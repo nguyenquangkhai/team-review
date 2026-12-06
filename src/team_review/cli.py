@@ -16,15 +16,17 @@ Setup
 Weekly
   team-review weekly [MON SUN]                        collect + import in one go (no agent needed)
   team-review collect [MON SUN] [-o FILE|-]           GitHub + tracker -> runs/<monday>/gh.json
-  team-review import [GH_JSON] [TEXT_JSON]            load a week into the app (defaults: last week's run files,
-                                                      plus runs/<monday>/reports.json if present)
+  team-review import [GH_JSON] [TEXT_JSON]            load a week into the app (defaults: last week's run files, plus
+                                                      reports.json, availability.json, oneonones.json in runs/<monday>/)
   team-review reports import FILE                     load daily reports ({login: [{date, status, ...}]})
+  team-review availability import FILE                load time away / on-call / incidents ({login: [{date, kind, note}]})
   team-review backfill [--since DATE] [--until DATE] [--refetch]
                                                       collect + import every week since the review cycle began
 
 1:1s and reviews
   team-review prep LOGIN                              1:1 prep since the last 1:1 (JSON)
   team-review oneonone log LOGIN [--date D] [--notes T] [--followup TEXT ...]
+  team-review oneonone import FILE                    load 1:1s from meeting notes ({login: [{date, url, notes, followups}]})
   team-review review set LOGIN --file FILE            save a review draft ({dimension: {level, text}})
 
 App
@@ -43,8 +45,8 @@ from .collect import CollectError
 from .context import last_week, render, tracker_state
 from .importer import import_week
 from .trackers import TrackerError, fetch_tasks
-from .weekly import backfill, cycle_start, default_gh_path, default_reports_path, default_text_path, run_collect, save
-from .importer import import_reports
+from .weekly import backfill, cycle_start, default_gh_path, default_text_path, describe_extras, import_extras, run_collect, save
+from .importer import import_availability, import_one_on_ones, import_reports
 
 SKILL = """---
 name: team-review
@@ -148,8 +150,11 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--refetch", action="store_true", help="collect from GitHub again even if run files exist")
     rp = sub.add_parser("reports").add_subparsers(dest="pcmd", required=True)
     rp.add_parser("import").add_argument("file")
+    av = sub.add_parser("availability").add_subparsers(dest="acmd", required=True)
+    av.add_parser("import").add_argument("file")
     sub.add_parser("prep").add_argument("github")
     oo = sub.add_parser("oneonone").add_subparsers(dest="ocmd", required=True)
+    oo.add_parser("import").add_argument("file")
     ol = oo.add_parser("log"); ol.add_argument("github"); ol.add_argument("--date"); ol.add_argument("--notes", default="")
     ol.add_argument("--followup", action="append", default=[], help="a follow-up to check next time (repeatable)")
     return p
@@ -308,11 +313,11 @@ def main(argv: list[str] | None = None) -> int:
             if a.cmd == "weekly":
                 text_path = default_text_path(since)
                 text = json.loads(text_path.read_text()) if text_path.exists() else {}
+                extras = describe_extras(import_extras(conn, since, until))
                 names = import_week(conn, out, text)
                 print(f"Imported {since}..{until} for {len(names)} members" + (" (with text.json)" if text else " (automatic summaries)"), file=sys.stderr)
-                reports_path = default_reports_path(since)
-                if reports_path.exists():
-                    print(f"Daily reports: {import_reports(conn, json.loads(reports_path.read_text()))} days", file=sys.stderr)
+                if extras:
+                    print(f"Also loaded: {extras}", file=sys.stderr)
                 report(conn, since)
         case "import":
             since, _ = last_week()
@@ -322,15 +327,21 @@ def main(argv: list[str] | None = None) -> int:
             gh = json.loads(gh_path.read_text())
             text_path = Path(a.text_json) if a.text_json else default_text_path(gh["window"]["since"])
             text = json.loads(text_path.read_text()) if text_path.exists() else {}
+            extras = describe_extras(import_extras(conn, gh["window"]["since"], gh["window"]["until"]))
             names = import_week(conn, gh, text)
             print(f"Imported {gh['window']['since']}..{gh['window']['until']} for {len(names)} members: {', '.join(names)}")
-            reports_path = default_reports_path(gh["window"]["since"])
-            if reports_path.exists():
-                print(f"Daily reports: {import_reports(conn, json.loads(reports_path.read_text()))} days")
+            if extras:
+                print(f"Also loaded: {extras}")
             report(conn, gh["window"]["since"])
         case "reports":
             n = import_reports(conn, json.loads(Path(a.file).read_text()))
             print(f"Imported {n} daily report day(s)")
+        case "availability":
+            try:
+                n = import_availability(conn, json.loads(Path(a.file).read_text()))
+            except (ValueError, KeyError) as err:
+                sys.exit(f"Bad availability file: {err}")
+            print(f"Imported {n} time-away entr{'y' if n == 1 else 'ies'}. Re-run `team-review import` (or backfill) so weekly flags take it into account.")
         case "backfill":
             if not db.list_members(conn):
                 print("No active members. Run `team-review context` for setup steps.", file=sys.stderr); return 1
@@ -347,6 +358,9 @@ def main(argv: list[str] | None = None) -> int:
         case "prep":
             from .insights import prep
             print(json.dumps(prep(conn, find_member(conn, a.github)["id"]), indent=1, ensure_ascii=False))
+        case "oneonone" if a.ocmd == "import":
+            created, updated = import_one_on_ones(conn, json.loads(Path(a.file).read_text()))
+            print(f"1:1s from meeting notes: {created} new, {updated} updated")
         case "oneonone":
             mm = find_member(conn, a.github)
             prev = db.last_one_on_one(conn, mm["id"])

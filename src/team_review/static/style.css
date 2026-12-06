@@ -103,6 +103,9 @@ tr.off td{color:var(--mute)}
 .cell.off{background:repeating-linear-gradient(135deg,#fff 0 3px,#a8a8bc 3px 4px);box-shadow:inset 0 0 0 1px #a8a8bc}
 .cell.fut{background:#fff;box-shadow:inset 0 0 0 1px var(--rule);cursor:default}
 .cell.we{height:9px}
+.cell.half{background-image:linear-gradient(135deg,transparent 50%,rgba(168,168,188,.85) 50%)}
+.cell.oc{box-shadow:inset 0 -4px 0 var(--ink)}
+.chip.hatch{box-shadow:inset 0 0 0 1px #a8a8bc}
 .cell.sel{box-shadow:0 0 0 3px var(--ink);position:relative;z-index:1}
 .sw{display:inline-block;width:12px;height:12px}
 
