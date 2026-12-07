@@ -120,6 +120,8 @@ team-review weekly                     # last week: collect + import
 team-review serve                      # http://127.0.0.1:4319
 ```
 
+PRs are tagged as maintenance (**security**, **deps**, **cost**) from labels, branch names (`dependabot/`, `renovate/`, `security/`, `finops/`) and titles. The tags show on digests, the person page, 1:1 prep and the review evidence. Add your team's own title patterns with `team-review setup --pr-kinds '{"security": ["pentest"]}'`.
+
 ### Scheduled runs
 
 For a hands-off Monday, add a cron entry. It needs `gh` logged in and tokens in `.env` on that machine.

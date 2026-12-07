@@ -7,7 +7,8 @@ from collections import Counter, defaultdict
 from datetime import date, timedelta
 
 from . import db
-from .importer import LEAVE_DAYS, away_note
+from .importer import LEAVE_DAYS, away_note, kinds_note
+from .kinds import tally
 from .weekly import cycle_start
 
 OFF = db.OFF_REPORT
@@ -89,6 +90,13 @@ def away_summary(conn, member_id: int, start: str, end: str) -> list[dict]:
 
 # ---- a person's range -----------------------------------------------------
 
+def maintenance(digests: list[dict]) -> dict:
+    """Merged and reviewed PRs tagged as security, dependency or cost work, newest first."""
+    merged = [{**p, "week": g["week"]} for g in reversed(digests) for p in g["merged"] if p.get("kinds")]
+    reviewed = [{**p, "week": g["week"]} for g in reversed(digests) for p in g["reviewed"] if p.get("kinds")]
+    return {"merged": merged, "reviewed": reviewed, "counts": tally(merged), "review_counts": tally(reviewed)}
+
+
 def range_view(conn, member_id: int, start: str, end: str) -> dict:
     s = db.get_settings(conn)
     min_days = int(s["thresholds"]["repeat_report_days"])
@@ -123,7 +131,7 @@ def range_view(conn, member_id: int, start: str, end: str) -> dict:
               "cycle_hours": g["metrics"].get("avg_cycle_hours"), "first_review_hours": g["metrics"].get("avg_first_review_hours"),
               "flags": g["flags"], "discuss": g["discuss"], "summary": g["summary"],
               "days_off": g["metrics"].get("days_off", 0), "oncall_days": g["metrics"].get("oncall_days", 0),
-              "incidents": g["metrics"].get("incidents", 0)} for g in digests]
+              "incidents": g["metrics"].get("incidents", 0), "kinds": g["metrics"].get("kinds") or {}} for g in digests]
 
     months: dict[str, Counter] = defaultdict(Counter)
     for a in db.repo_activity(conn, member_id, start, end):
@@ -154,7 +162,7 @@ def range_view(conn, member_id: int, start: str, end: str) -> dict:
     return {
         "start": start, "end": end, "days": days, "weeks": weeks, "areas": areas, "months": month_keys,
         "repeats": reps, "blocked": blocked_items(reports), "overlap": overlap(reports), "overlap_by_month": overlap_by_month,
-        "events": events, "one_on_ones": [o["date"] for o in ones], "away": away_items,
+        "events": events, "one_on_ones": [o["date"] for o in ones], "away": away_items, "maintenance": maintenance(digests),
         "medians": {k: median([w[k] for w in weeks]) for k in ("merged", "reviews", "tasks")},
         "coverage": {"weeks": len(weeks), "weeks_total": weeks_total, "reports": len(reports),
                      "off_days": sum(off.values()), "oncall_days": len({k for k, xs in away.items() if any(x["kind"] == "oncall" for x in xs)}),
@@ -237,7 +245,7 @@ def prep(conn, member_id: int, today: date | None = None) -> dict:
                    "status": status[g["week"]], "summary": g["summary"], "id": g["id"], "discuss": g["discuss"],
                    "away": away_note(off_in(g["week"], g["week_end"]), g["metrics"].get("oncall_days", 0), g["metrics"].get("incidents", 0))}
                   for g in digests],
-        "away": away_summary(conn, member_id, w["start"], w["end"]),
+        "away": away_summary(conn, member_id, w["start"], w["end"]), "maintenance": maintenance(digests),
         "points": points, "questions": questions[:6],
         "wins": [n for n in notes if n["kind"] == "win"], "notes": notes,
         "reports": {"filed": sum(1 for r in reports if r["status"] and r["status"] != OFF),
@@ -299,6 +307,19 @@ def evidence(conn, member_id: int, cycle: str) -> dict:
     big = [w for w in W if "Large PRs" in w["flags"]]
     if big:
         ev["quality"].append({"src": "GitHub", "text": f"Large PRs flagged in {len(big)} of {len(W)} weeks. Largest: {merged[0]['title']} ({merged[0]['lines']} lines)." if merged else f"Large PRs flagged in {len(big)} weeks."})
+    mt = v["maintenance"]
+    upkeep = {k: n for k, n in mt["counts"].items() if k != "cost"}
+    if any(upkeep.values()) or mt["review_counts"]["security"] or mt["review_counts"]["deps"]:
+        rv = kinds_note({k: n for k, n in mt["review_counts"].items() if k != "cost"})
+        text = " ".join(x for x in (f"Merged {kinds_note(upkeep)}." if any(upkeep.values()) else "",
+                                    f"Reviewed {rv}." if rv else "") if x)
+        ev["quality"].append({"src": "Maintenance", "text": text})
+    ev["quality"] += [{"src": "Maintenance", "text": p["title"], "url": p["url"], "date": p["week"]}
+                      for p in mt["merged"] if "security" in p["kinds"] or "deps" in p["kinds"]][:5]
+    if mt["counts"]["cost"]:
+        ev["impact"].append({"src": "Maintenance", "text": f"{kinds_note({'cost': mt['counts']['cost']})} merged."})
+        ev["impact"] += [{"src": "Maintenance", "text": p["title"], "url": p["url"], "date": p["week"]}
+                         for p in mt["merged"] if "cost" in p["kinds"]][:3]
     ev["quality"] += [{"src": "Note", "text": n["text"], "date": n["date"]} for n in notes if n["kind"] in ("concern", "feedback")]
 
     ev["collab"].append({"src": "GitHub", "text": f"{tot('reviews')} reviews given; weekly median {v['medians']['reviews']:.0f}."})

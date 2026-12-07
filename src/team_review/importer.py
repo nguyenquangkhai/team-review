@@ -57,6 +57,7 @@ import json
 from datetime import date
 
 from . import db
+from .kinds import classify, compile_rules, tally
 
 FLAG_RULES = [
     ("open ≥", "Stale PRs"),
@@ -78,6 +79,20 @@ def week_label(since: str, until: str) -> str:
     return f"W{d0.isocalendar().week} ({d0:%b} {d0.day}–{end})"
 
 
+KIND_WORDS = {"security": ("security fix", "security fixes"), "deps": ("dependency upgrade", "dependency upgrades"),
+              "cost": ("cost saving", "cost savings")}
+
+
+def kinds_note(counts: dict) -> str:
+    return ", ".join(f"{n} {KIND_WORDS[k][n != 1]}" for k, n in counts.items() if n)
+
+
+def tag(items: list[dict], rules) -> list[dict]:
+    """Add maintenance kinds to PR items (merged or reviewed). Works on run files collected before labels were read."""
+    return [{**p, "kinds": classify(p.get("title", ""), p.get("labels"), p.get("branch", ""), p.get("author", ""), rules)}
+            for p in items]
+
+
 def away_note(off: float, oncall: int, incidents: int) -> str:
     bits = []
     if off:
@@ -89,12 +104,13 @@ def away_note(off: float, oncall: int, incidents: int) -> str:
     return ", ".join(bits)
 
 
-def auto_summary(name: str, g: dict, tasks_done: list, attention: list, away: str = "") -> str:
+def auto_summary(name: str, g: dict, tasks_done: list, attention: list, away: str = "", kinds: str = "") -> str:
     """Plain factual summary used when no agent-written summary exists (e.g. unattended runs)."""
     m = g["metrics"]
     parts = []
     if m["prs_merged"] or m["prs_opened"]:
-        parts.append(f"merged {m['prs_merged']} PR{'s' * (m['prs_merged'] != 1)} and opened {m['prs_opened']}")
+        parts.append(f"merged {m['prs_merged']} PR{'s' * (m['prs_merged'] != 1)}" + (f" ({kinds})" if kinds else "")
+                     + f" and opened {m['prs_opened']}")
     if m["reviews_given"]:
         parts.append(f"gave {m['reviews_given']} review{'s' * (m['reviews_given'] != 1)} on {m['prs_reviewed']} PR{'s' * (m['prs_reviewed'] != 1)}")
     done = len(tasks_done) + m["issues_closed"]
@@ -116,6 +132,7 @@ def import_week(conn, gh: dict, text: dict) -> list[str]:
     label = week_label(since, until)
     text = {k.lower(): v for k, v in text.items()}
     members = {m["github"].lower(): m for m in db.list_members(conn, include_archived=True)}
+    rules = compile_rules(db.get_settings(conn)["pr_kinds"])
     done = []
     for login, g in gh["engineers"].items():
         m = members.get(login.lower())
@@ -133,6 +150,8 @@ def import_week(conn, gh: dict, text: dict) -> list[str]:
                 attention = attention or json.loads(prev["tasks_attention"])
                 tr = {"flags": [f for f in json.loads(prev["flags"]) if f in TASK_FLAGS]}
         mt = g["metrics"]
+        merged_items = tag(g["merged"], rules)
+        reviewed_items = tag(g["reviewed"], rules)
         flags = ({lab for f in g["flags"] for key, lab in FLAG_RULES if key in f}
                  | set(tr.get("flags", [])) | set(t.get("flags", [])))
         off = sum(db.days_off(conn, m["id"], since, until).values())
@@ -153,16 +172,18 @@ def import_week(conn, gh: dict, text: dict) -> list[str]:
                 "avg_cycle_hours": mt["avg_cycle_hours"], "avg_first_review_hours": mt["avg_first_review_hours"],
                 "median_pr_lines": mt["median_pr_lines"],
                 "days_off": off, "oncall_days": oncall, "incidents": incidents,
+                "kinds": tally(merged_items), "reviewed_kinds": tally(reviewed_items),
             },
             flags=sorted(flags),
-            summary=t.get("summary") or auto_summary(m["name"], g, tasks_done, attention, away_note(off, oncall, incidents)),
+            summary=t.get("summary") or auto_summary(m["name"], g, tasks_done, attention, away_note(off, oncall, incidents),
+                                                        kinds_note(tally(merged_items))),
             signals=t.get("signals", [f for f in g["flags"] if not (leave_week and "No GitHub activity" in f)]),
             questions=t.get("questions", []),
-            merged=[{k: p[k] for k in ("repo", "title", "url", "lines", "cycle_hours")} for p in g["merged"]],
+            merged=[{k: p[k] for k in ("repo", "title", "url", "lines", "cycle_hours", "kinds")} for p in merged_items],
             open_prs=sorted(({"repo": p["repo"], "title": p["title"], "url": p["url"], "age_days": round(p["age_days"]),
                               "draft": p["draft"], "reviews": p["reviews_received"]} for p in g["open_prs"]),
                             key=lambda p: -p["age_days"]),
-            reviewed=[{k: p.get(k) for k in ("repo", "title", "url", "author", "comments")} for p in g["reviewed"]],
+            reviewed=[{k: p.get(k) for k in ("repo", "title", "url", "author", "comments", "kinds")} for p in reviewed_items],
             tasks_done=tasks_done,
             tasks_attention=attention,
             link_url=t.get("link_url") or t.get("notion_url", ""),
