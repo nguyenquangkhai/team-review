@@ -20,7 +20,9 @@ const safeUrl = (u) => (typeof u === "string" && u.startsWith("https://") ? u : 
 const link = (t, u) => (safeUrl(u) ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>` : esc(t));
 const n = (v) => (typeof v === "number" ? v : 0);
 const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
-const today = () => iso(new Date());
+const snap = () => S.boot?.snapshot || null; // set in the published read-only copy
+const viewerId = () => (snap()?.viewer.role === "member" ? snap().viewer.member_id : null);
+const today = () => snap()?.as_of || iso(new Date());
 const D = (s) => new Date(s + "T00:00:00");
 const addDays = (s, k) => { const d = D(s); d.setDate(d.getDate() + k); return iso(d); };
 const fmt = (s, o = { month: "short", day: "numeric" }) => (s ? D(s).toLocaleDateString("en-US", o) : "");
@@ -55,6 +57,13 @@ async function loadBoot() {
   const t = today(), d = D(t), jan4 = new Date(d.getFullYear(), 0, 4);
   const wk = 1 + Math.round(((d - jan4) / 864e5 - 3 + ((jan4.getDay() + 6) % 7)) / 7);
   $("issue").textContent = `FIELD REPORT · NO. ${wk} · ${d.toLocaleDateString("en-US", { month: "short", year: "numeric" }).toUpperCase()}`;
+  if (snap()) {
+    $("issue").textContent += ` · READ-ONLY · AS OF ${fmt(snap().as_of, { month: "short", day: "numeric" }).toUpperCase()}`;
+    document.body.classList.add("ro");
+    const keep = viewerId() ? ["person", "review"] : ["team", "oneonone", "person", "review"];
+    document.querySelectorAll("[data-tab]").forEach((a) => { a.hidden = !keep.includes(a.dataset.tab); });
+    if (viewerId()) document.body.classList.add("ro-member");
+  }
 }
 function parse() {
   const h = location.hash.slice(1) || "team";
@@ -63,7 +72,10 @@ function parse() {
   return ["team", "oneonone", "person", "review", "members", "settings"].includes(h) ? h : "team";
 }
 async function route() {
-  const t = parse();
+  let t = parse();
+  if (viewerId()) { // an engineer sees only their own page and review
+    if (!["person", "review"].includes(t) || S.sel !== viewerId()) { S.sel = viewerId(); t = t === "review" ? "review" : "person"; }
+  } else if (snap() && ["members", "settings"].includes(t)) t = "team";
   document.querySelectorAll("[data-tab]").forEach((a) => a.setAttribute("aria-current", a.dataset.tab === t ? "page" : "false"));
   try {
     if (["oneonone", "person", "review"].includes(t)) {
@@ -76,7 +88,8 @@ async function route() {
     if (t === "review") app.innerHTML = await reviewView();
     if (t === "members") app.innerHTML = membersView();
     if (t === "settings") app.innerHTML = settingsView();
-  } catch (e) { app.innerHTML = `<p class="empty">Couldn't load: ${esc(e.message)}. Is the server running?</p>`; }
+  } catch (e) { app.innerHTML = `<p class="empty">Couldn't load: ${esc(e.message)}.${snap() ? "" : " Is the server running?"}</p>`; }
+  if (snap()) app.querySelectorAll("input:not([type=date]),textarea,[data-lvl],[data-fu]").forEach((el) => { el.disabled = true; });
 }
 const rerender = () => route();
 
@@ -329,7 +342,7 @@ async function personView() {
   <section class="hero"><div><div class="lbl">${esc(m.role || "Team member")} · ${esc(fmt(start, { month: "short", day: "numeric", year: "numeric" }))} – ${esc(fmt(end, { month: "short", day: "numeric", year: "numeric" }))}</div>
     <h1>${esc(m.name)}</h1>
     <p class="lede mono" style="font-size:13px">${cov.weeks}/${cov.weeks_total} WEEKS · ${plural(cov.reports, "DAILY REPORT").toUpperCase()} · ${plural(rg.one_on_ones.length, "1:1").toUpperCase()} · ${plural(goals.length, "GOAL").toUpperCase()}${cov.off_days ? ` · ${cov.off_days} DAYS OFF` : ""}${cov.oncall_days ? ` · ON CALL ${cov.oncall_days} DAYS` : ""}</p></div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn ghost" href="#o-${m.id}">Prep 1:1</a><a class="btn" href="#r-${m.id}">Review draft</a></div></section>
+    <div style="display:flex;gap:10px;flex-wrap:wrap"><a class="btn ghost member-hide" href="#o-${m.id}">Prep 1:1</a><a class="btn" href="#r-${m.id}">Review draft</a></div></section>
   <section style="display:flex;flex-wrap:wrap;gap:12px;align-items:end">
     <div class="seg" role="group" aria-label="Range">${PRESETS.map(([k, t]) => `<button data-preset="${k}" aria-pressed="${S.preset === k}">${t}</button>`).join("")}</div>
     <form id="rangeForm" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap"><label class="f">From<input type="date" id="rStart" value="${start}"></label><label class="f">To<input type="date" id="rEnd" value="${end}"></label><button class="btn ghost" type="submit">Apply</button></form>
@@ -344,7 +357,7 @@ async function personView() {
   <section style="display:flex;flex-direction:column;gap:14px"><div class="rule"><h2 style="margin:0">Week by week</h2><span class="lbl">dashed = ${esc(m.name.split(" ")[0])}'s own median · ▲ = 1:1</span></div>${seriesHtml(rg)}</section>
   <section class="two"><div class="box"><h2>Flow health</h2>${flowSvg(rg)}</div><div class="box"><h2>Work areas</h2><div class="lbl" style="margin-bottom:8px">PRs + reviews by repo, per month</div>${areasHtml(rg)}</div></section>
   <section class="two"><div class="box"><h2>Daily reports</h2>${reportsHtml(rg)}</div>
-    <div class="box"><h2>Add a note</h2>
+    <div class="box"><h2 class="edit-only">Add a note</h2>
       <form id="noteForm" style="display:flex;flex-direction:column;gap:8px"><div class="seg" role="group" aria-label="Kind">${KINDS.map(([k, t]) => `<button type="button" data-kind="${k}" aria-pressed="${S.kind === k}">${t}</button>`).join("")}</div>
         <textarea id="noteText" rows="3" placeholder="What happened, with a link if there is one" aria-label="Note"></textarea>
         <div style="display:flex;justify-content:space-between;gap:8px"><input type="date" id="noteDate" value="${today()}" aria-label="Date"><button class="btn" type="submit">Add note</button></div></form>
@@ -360,7 +373,7 @@ async function personView() {
       <span><span class="chip ${{ win: "blue", concern: "ask", feedback: "disc", goal: "dark", ...AWAY_CHIP }[e.kind] || ""}">${esc(e.label.toUpperCase())}</span></span><span style="white-space:pre-line">${esc(e.text) || '<span class="lbl">no notes</span>'}${safeUrl(e.url) ? ` ${link(e.kind === "oneonone" ? "Open notes" : "Details", e.url)}` : ""}</span>
       ${KINDS.some(([k]) => k === e.kind) ? `<button class="x" data-del="${e.id}" aria-label="Delete note">${S.confirm === "n" + e.id ? "Delete?" : "×"}</button>` : "<span></span>"}</div>`).join("") || '<p class="lbl">Nothing recorded in this range.</p>'}</section>
   <section><div class="rule" style="margin-bottom:6px"><h2 style="margin:0">Weekly digests</h2><span class="lbl">${plural(digests.length, "week")}</span></div>
-    ${digests.map((d) => `<details class="digest"${d === digests[0] ? " open" : ""}><summary><b>${esc(d.label)}</b> <span class="mono" style="font-size:12px">${n(d.metrics.prs_merged)} merged · ${n(d.metrics.reviews)} reviews · ${n(d.metrics.tasks_done)} tasks</span> ${d.flags.map((f) => `<span class="chip ask">${esc(f)}</span>`).join(" ")} ${awayChips(d.metrics)} ${kindCounts(d.metrics.kinds)}</summary>
+    ${digests.map((d) => `<details class="digest"${d === digests[0] ? " open" : ""}><summary><b class="wk">${esc(d.label)}</b><span class="mono nums"><span>${n(d.metrics.prs_merged)} merged</span><span>${plural(n(d.metrics.reviews), "review")}</span><span>${plural(n(d.metrics.tasks_done), "task")}</span></span><span class="chips">${d.flags.map((f) => `<span class="chip ask">${esc(f)}</span>`).join("")}${awayChips(d.metrics)}${kindCounts(d.metrics.kinds)}</span></summary>
       <p>${esc(d.summary)}</p>
       ${d.signals.length ? `<div class="lbl">Signals</div><ul class="clean">${d.signals.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
       ${d.questions.length ? `<div class="lbl" style="margin-top:8px">1:1 questions</div><ul class="clean">${d.questions.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
@@ -395,8 +408,8 @@ async function reviewView() {
       <div style="padding:14px 16px;display:flex;flex-direction:column;gap:8px;flex:1">
         ${ev.thin[k] ? `<div style="border:2px dashed var(--ink);padding:6px 10px;font-size:13px">Thin evidence. Raise it at the next 1:1, or add a note.</div>` : ""}
         ${ev.evidence[k].map((e) => `<div class="ev"><span class="chip ${{ GitHub: "blue", Task: "dark", Note: "disc", "Daily report": "ask", Trend: "dark", Goal: "dark", "On call": "dark", Maintenance: "kind-security" }[e.src] || ""}">${esc(e.src.toUpperCase())}</span><span>${e.url ? link(e.text, e.url) : esc(e.text)}${e.date ? ` <span class="lbl">${esc(fmt(e.date))}</span>` : ""}</span></div>`).join("")}
-        <label class="f" style="margin-top:auto;padding-top:6px"><span class="lbl">Your words</span><textarea data-rtext="${k}" rows="4" placeholder="Examples and context">${esc(r.text)}</textarea></label></div></article>`; }).join("")}</section>
-  <p class="lbl">Levels save when clicked; text saves when you leave the box. Evidence is collected facts; the judgement is yours.</p>`;
+        <label class="f" style="margin-top:auto;padding-top:6px"><span class="lbl">${viewerId() ? "Manager's notes" : "Your words"}</span><textarea data-rtext="${k}" rows="4" placeholder="Examples and context">${esc(r.text)}</textarea></label></div></article>`; }).join("")}</section>
+  <p class="lbl">${snap() ? "Draft review, read-only. Evidence is collected facts." : "Levels save when clicked; text saves when you leave the box. Evidence is collected facts; the judgement is yours."}</p>`;
 }
 
 // ---------------- members ----------------

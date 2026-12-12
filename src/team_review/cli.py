@@ -14,6 +14,12 @@ Setup
   team-review tracker check [MON SUN]                 read tasks with the built-in adapter and show counts
   team-review install-skill [--print]                 make agents find Team Review from any folder
 
+Publish (read-only copy on Cloudflare, behind Cloudflare Access)
+  team-review setup --publish-managers EMAIL[,EMAIL] --access-team TEAM --access-aud AUD [--worker-name NAME]
+                    [--publish-domain HOST]           serve it on your own hostname instead of workers.dev
+  team-review member edit LOGIN --email EMAIL          the address a member signs in with
+  team-review publish [--deploy]                       build ~/.team-review/publish/ (and run `wrangler deploy`)
+
 Weekly
   team-review weekly [MON SUN]                        collect + import in one go (no agent needed)
   team-review collect [MON SUN] [-o FILE|-]           GitHub + tracker -> runs/<monday>/gh.json
@@ -113,6 +119,11 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--tasks-config", help="JSON merged into the tracker adapter config")
     st.add_argument("--tasks-notes")
     st.add_argument("--pr-kinds", help='JSON: extra title regexes per maintenance kind, e.g. {"security": ["pentest"]}')
+    st.add_argument("--publish-managers", help="comma-separated emails that see every page in the published copy")
+    st.add_argument("--access-team", help="Cloudflare Access team name (<team>.cloudflareaccess.com)")
+    st.add_argument("--access-aud", help="AUD tag of the Cloudflare Access application")
+    st.add_argument("--worker-name", help="Cloudflare Worker name (default team-review)")
+    st.add_argument("--publish-domain", help="custom hostname for the published copy, e.g. team.example.com")
     for k in ("stale-pr-days", "slow-first-review-hours", "big-pr-lines", "stale-task-days", "stuck-review-days"):
         st.add_argument(f"--{k}", type=int)
 
@@ -120,8 +131,9 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_parser("list")
     m.add_parser("show").add_argument("github")
     a = m.add_parser("add"); a.add_argument("name"); a.add_argument("github"); a.add_argument("--role", default=""); a.add_argument("--tracker-id", default="")
+    a.add_argument("--email", default="")
     e = m.add_parser("edit"); e.add_argument("github")
-    for k in ("name", "role", "tracker-id"):
+    for k in ("name", "role", "tracker-id", "email"):
         e.add_argument(f"--{k}")
     e.add_argument("--new-github")
     for verb in ("remove", "restore"):
@@ -155,6 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
     av = sub.add_parser("availability").add_subparsers(dest="acmd", required=True)
     av.add_parser("import").add_argument("file")
     sub.add_parser("prep").add_argument("github")
+    pb = sub.add_parser("publish"); pb.add_argument("--deploy", action="store_true", help="run `npx wrangler deploy` after building")
     oo = sub.add_parser("oneonone").add_subparsers(dest="ocmd", required=True)
     oo.add_parser("import").add_argument("file")
     ol = oo.add_parser("log"); ol.add_argument("github"); ol.add_argument("--date"); ol.add_argument("--notes", default="")
@@ -218,6 +231,12 @@ def main(argv: list[str] | None = None) -> int:
                     values["pr_kinds"] = kinds.validate(json.loads(a.pr_kinds))
                 except (json.JSONDecodeError, ValueError) as err:
                     sys.exit(f"--pr-kinds: {err}")
+            pub = {k: v for k, v in {"access_team": a.access_team, "access_aud": a.access_aud, "worker_name": a.worker_name,
+                                     "domain": a.publish_domain}.items() if v is not None}
+            if a.publish_managers is not None:
+                pub["managers"] = [e.strip().lower() for e in a.publish_managers.split(",") if e.strip()]
+            if pub:
+                values["publish"] = settings["publish"] | pub
             th = {k: getattr(a, k) for k in settings["thresholds"] if getattr(a, k, None)}
             if th:
                 values["thresholds"] = settings["thresholds"] | th
@@ -233,13 +252,13 @@ def main(argv: list[str] | None = None) -> int:
                                   "review": db.get_review(conn, mm["id"], settings["review_cycle"])}, indent=1, ensure_ascii=False))
             elif cmd == "add":
                 try:
-                    mm = db.add_member(conn, a.name, a.github, a.role, a.tracker_id)
+                    mm = db.add_member(conn, a.name, a.github, a.role, a.tracker_id, a.email)
                 except ValueError as err:
                     sys.exit(str(err))
                 print(f"Added {mm['name']} ({mm['github']})")
             elif cmd == "edit":
                 mm = find_member(conn, a.github)
-                db.update_member(conn, mm["id"], name=a.name, role=a.role, tracker_id=a.tracker_id, github=a.new_github)
+                db.update_member(conn, mm["id"], name=a.name, role=a.role, tracker_id=a.tracker_id, github=a.new_github, email=a.email)
                 print_members(conn)
             elif cmd == "remove":
                 db.archive_member(conn, find_member(conn, a.github)["id"]); print(f"Removed {a.github} (history kept; `member restore` to undo)")
@@ -362,6 +381,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Backfilled {len(results)} week(s): {results[0]['week'] if results else '-'} .. {results[-1]['until'] if results else '-'}")
             if need:
                 print(f"Tracker tasks were not fetched for {len(need)} week(s): the agent should add them via text.json (playbook § Backfill).")
+        case "publish":
+            import subprocess
+            from . import publish
+            res = publish.build(conn)
+            print(f"Built {res['dir']}: {res['files']} data files, {len(res['viewers'])} people can sign in")
+            for email, who in sorted(res["viewers"].items(), key=lambda x: x[1]):
+                print(f"  {email:<36} {'manager (all pages)' if who == 'manager' else 'own page only'}")
+            if res["no_email"]:
+                print("No email, so they can't sign in yet (team-review member edit LOGIN --email ...): " + ", ".join(res["no_email"]))
+            for m in res["missing"]:
+                print("Missing: " + m)
+            if a.deploy:
+                if res["missing"]:
+                    sys.exit("Not deploying until the settings above are set")
+                return subprocess.run(["npx", "--yes", "wrangler@4", "deploy"], cwd=res["dir"]).returncode
         case "prep":
             from .insights import prep
             print(json.dumps(prep(conn, find_member(conn, a.github)["id"]), indent=1, ensure_ascii=False))

@@ -27,6 +27,10 @@ DEFAULT_SETTINGS = {
     # config: adapter settings (ids, property names, status names); tokens come from env vars, never stored here.
     # notes: free text for agents (how to read an "other" tracker, quirks).
     "tasks": {"source": "none", "config": {}, "notes": ""},
+    # Read-only copy on Cloudflare (`team-review publish`): managers see everything, members only their own page.
+    # access_team / access_aud: the Cloudflare Access team name and the application's AUD tag.
+    # domain: a custom hostname in a zone on the same account (empty = <worker>.<subdomain>.workers.dev).
+    "publish": {"worker_name": "team-review", "managers": [], "access_team": "", "access_aud": "", "domain": ""},
 }
 
 SCHEMA = """
@@ -195,6 +199,7 @@ def get_settings(conn) -> dict:
     s["thresholds"] = DEFAULT_SETTINGS["thresholds"] | s["thresholds"]
     s["one_on_one_days"] = int(s["one_on_one_days"] or 30)
     s["tasks"] = DEFAULT_SETTINGS["tasks"] | s["tasks"]
+    s["publish"] = DEFAULT_SETTINGS["publish"] | s["publish"]
     s["review_cycle"] = s["review_cycle"] or current_cycle()
     return s
 

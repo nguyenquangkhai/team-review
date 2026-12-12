@@ -154,6 +154,22 @@ Ask your agent for the weekly digest later the same day to add summaries and que
 
 Run commands from a clone of the repo with `uv run team-review ...`. Set `TEAM_REVIEW_HOME` or `TEAM_REVIEW_DB` to use another data location.
 
+## Publish a read-only copy (Cloudflare)
+
+`team-review publish` builds a snapshot of the app as a Cloudflare Worker in `~/.team-review/publish/`. Cloudflare Access signs people in with a one-time code sent to their email. The Worker checks the Access token and then:
+
+- **managers** (`--publish-managers`) see every page, read-only
+- **each member** sees only their own person page and review draft: PRs, reviews, tasks, calendar, weekly summaries and flags, goals, 1:1 notes and follow-ups. The manager's private notes (wins, concerns, feedback), suggested 1:1 questions and the Discuss marker are left out of their files.
+
+Setup, once:
+1. In Cloudflare Zero Trust, create a self-hosted Access application for the Worker's hostname (for example `team-review.<account>.workers.dev`). Give it a policy that allows the manager's and members' emails, with the one-time PIN login. Copy the application's AUD tag.
+2. `team-review setup --publish-managers you@example.com --access-team <team> --access-aud <AUD>`
+   Add `--publish-domain team.example.com` to serve it on a hostname in one of your Cloudflare zones; the workers.dev address is then turned off.
+3. `team-review member edit <login> --email <their email>` for each member.
+4. `npx wrangler login`, then `team-review publish --deploy`.
+
+After each weekly digest, run `team-review publish --deploy` again. The copy shows data as of the publish date and never changes your local data.
+
 ## Privacy and data
 
 - **Local only:** everything stays in `~/.team-review/`, and the web app binds to 127.0.0.1. The data holds real people's information, so keep it there and back it up.
