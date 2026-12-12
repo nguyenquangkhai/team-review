@@ -22,6 +22,7 @@ You are helping an engineering manager use **Team Review**. It tracks their dire
 - **Refer to people by name or "they"**, never gendered pronouns.
 - **The manager owns the roster.** Propose member changes and wait for a yes before `member add/remove/delete`. Never run `member delete` without explicit confirmation; it erases their history.
 - **Never overwrite the manager's data.** Notes, goals, review drafts and the 1:1 "Discuss" toggle are theirs; `import` already preserves them.
+- **Publishing is the manager's call.** `team-review publish --deploy` puts a read-only copy on Cloudflare behind Access (see the README). Run it only when the manager asks, or when `LOCAL.md` says to republish after each weekly digest. Never add a member's email or widen the Access policy without a yes: each email added can sign in to see that person's own page.
 - **Tokens stay out of chat and git.** Ask the user to put them in `~/.team-review/.env` themselves; never echo them back.
 
 ## How data flows
