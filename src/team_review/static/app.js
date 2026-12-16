@@ -107,17 +107,24 @@ async function checkinView() {
   const month = D(today()).toLocaleDateString("en-US", { month: "long" });
   const ov = rows.map((r) => r.overlap).filter((x) => x != null), ovAvg = ov.length ? Math.round((ov.reduce((a, b) => a + b, 0) / ov.length) * 100) : null;
   const reps = rows.filter((r) => r.repeat_top), blk = rows.filter((r) => r.blocked_top), only = rows.filter((r) => r.only_in_reports.length);
+  const met = rows.filter((r) => r.met_this_month), todo = rows.filter((r) => !r.met_this_month);
+  const pts = (r) => `${plural(r.points, "talking point")}${r.top.length ? ` · ${esc(r.top.join(", "))}` : ""}${r.open_followups ? ` · ${plural(r.open_followups, "open follow-up")}` : ""}`;
+  const card = (r) => `<a class="box qcard${r.met_this_month ? " met" : ""}" href="#o-${r.member.id}">
+    <div class="qtop"><span class="qname">${esc(r.member.name)}</span>${r.met_this_month
+      ? `<span class="due done">✓ MET ${esc(fmt(r.last).toUpperCase())}</span>`
+      : `<span class="due${r.days_until_due <= 3 ? " now" : ""}">${dueLabel(r)}</span>`}</div>
+    <div class="lbl">${r.met_this_month ? `next 1:1 around ${esc(fmt(r.due))}` : r.last ? `last 1:1 ${esc(fmt(r.last))}` : "no 1:1 logged yet"} · ${plural(r.weeks.length, "wk")} of data since</div>
+    <div class="sqs" role="img" aria-label="${r.weeks.map((w) => `${w.label}: ${w.status}`).join(", ") || "no weeks"}">${sqs(r.weeks)}</div>
+    <div>${r.met_this_month ? `<span class="lbl">For next time:</span> ` : ""}${pts(r)}</div>
+    ${r.away.length ? `<div class="lbl">${r.away.map((a) => esc(awayText(a))).join(" · ")}</div>` : ""}</a>`;
   return `<section class="hero"><div><div class="lbl">Monthly check-in · ${esc(fmtDay(today()))}</div>
     <h1>${esc(month)} check-in</h1>
-    <p class="lede">${soon} of ${rows.length} 1:1s are due in the next two weeks. Data is collected every week; talking points pile up until you log the 1:1.</p></div>${modeSeg()}</section>
-  <section><h2>1:1 queue <span class="lbl" style="font-weight:400">ordered by due date</span></h2>
-  <div class="grid-cards">${rows.map((r) => `<a class="box qcard" href="#o-${r.member.id}">
-    <div class="qtop"><span class="qname">${esc(r.member.name)}</span><span class="due${r.days_until_due <= 3 ? " now" : ""}">${dueLabel(r)}</span></div>
-    <div class="lbl">${r.last ? `last 1:1 ${esc(fmt(r.last))}` : "no 1:1 logged yet"} · ${plural(r.weeks.length, "wk")} of data</div>
-    <div class="sqs" role="img" aria-label="${r.weeks.map((w) => `${w.label}: ${w.status}`).join(", ") || "no weeks"}">${sqs(r.weeks)}</div>
-    <div><b>${r.points}</b> talking point${r.points === 1 ? "" : "s"}${r.top.length ? ` · ${esc(r.top.join(", "))}` : ""}</div>
-    ${r.away.length ? `<div class="lbl">${r.away.map((a) => esc(awayText(a))).join(" · ")}</div>` : ""}</a>`).join("")}</div>
-  <div style="margin-top:16px">${legend}</div></section>
+    <p class="lede">${met.length} of ${rows.length} 1:1s held in ${esc(month)}${todo.length ? `; ${todo.length === 1 ? "1 still to go" : `${todo.length} still to go`}` : ". Everyone is covered"}. Talking points collect week by week for the next 1:1.</p></div>${modeSeg()}</section>
+  ${todo.length ? `<section><h2>Still to meet <span class="lbl" style="font-weight:400">ordered by due date</span></h2>
+  <div class="grid-cards">${todo.map(card).join("")}</div></section>` : ""}
+  ${met.length ? `<section><h2>Met in ${esc(month)} <span class="lbl" style="font-weight:400">ordered by next 1:1</span></h2>
+  <div class="grid-cards">${met.map(card).join("")}</div>
+  <div style="margin-top:16px">${legend}</div></section>` : `<div style="margin-top:16px">${legend}</div>`}
   <section class="row"><div class="grow"><h2>Weeks since each 1:1</h2><div class="scroll"><table class="t top"><thead><tr><th>PERSON</th><th>WEEKS (PRS MERGED / REVIEWS)</th><th>DAILY REPORTS</th></tr></thead><tbody>
     ${rows.map((r) => `<tr><td><a href="#p-${r.member.id}" style="font-weight:600;color:var(--ink)">${esc(r.member.name)}</a><div class="lbl">${esc(r.member.role)}</div></td>
     <td><div class="flags">${r.weeks.map((w) => `<span class="mono" style="white-space:nowrap;margin-right:10px"><i class="sq ${w.status}" style="width:10px;height:10px;margin-right:5px;vertical-align:-1px"></i>${esc(w.label.split(" ")[0])} ${n(w.merged)} / ${n(w.reviews)}</span>`).join("") || '<span class="lbl">no data yet</span>'}</div></td>
@@ -163,6 +170,29 @@ async function weekView() {
 }
 
 // ---------------- 1:1 prep ----------------
+// One 1:1: notes and follow-ups, with edit and delete. Follow-up checkboxes only on the latest one (they carry over).
+function ooBlock(o, isLast) {
+  const ro = !!snap(), src = o.url ? "from meeting notes" : "logged in the app";
+  if (S.editOO === o.id) return `<form class="box" id="ooForm" data-oo="${o.id}" style="display:flex;flex-direction:column;gap:10px">
+    <label class="f">Date<input type="date" id="ooDate" value="${esc(o.date)}"></label>
+    <label class="f">Notes<textarea id="ooNotes" rows="6">${esc(o.notes)}</textarea></label>
+    <label class="f">Follow-ups, one per line<textarea id="ooFu" rows="${Math.max(3, o.followups.length + 1)}">${esc(o.followups.map((f) => f.text).join("\n"))}</textarea></label>
+    <p class="lbl" style="margin:0">Delete a line to drop it. Ticked items stay ticked while their text is unchanged.${o.url ? " Re-importing the meeting notes won't overwrite your edit." : ""}</p>
+    <div style="display:flex;gap:10px"><button class="btn" type="submit">Save</button><button class="btn ghost" type="button" data-ooedit="">Cancel</button></div></form>`;
+  const fus = o.followups.length ? o.followups.map((f, i) => isLast && !ro
+      ? `<label style="display:flex;gap:10px;align-items:flex-start;margin-bottom:6px"><input type="checkbox" data-fu="${i}" ${f.done ? "checked" : ""}><span style="${f.done ? "text-decoration:line-through;color:var(--mute)" : ""}">${esc(f.text)}</span></label>`
+      : `<div style="margin-bottom:4px;${f.done ? "text-decoration:line-through;color:var(--mute)" : ""}">${f.done ? "✓" : "○"} ${esc(f.text)}</div>`).join("")
+    : '<p class="lbl" style="margin:0">No follow-ups recorded.</p>';
+  const confirming = S.confirm === "o" + o.id;
+  return `<div class="${isLast ? "" : "box"}" ${isLast ? "" : 'style="padding:12px 14px"'}>
+    <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:8px"><b>${esc(fmtDay(o.date))}</b>
+      <span class="lbl">${src}${o.edited_at ? " · edited" : ""}</span>${safeUrl(o.url) ? `<span class="lbl">${link("Open meeting notes", o.url)}</span>` : ""}
+      ${ro ? "" : `<span style="margin-left:auto;display:flex;gap:6px"><button class="btn small ghost" data-ooedit="${o.id}">Edit</button>
+        <button class="btn small ${confirming ? "" : "ghost"}" data-oodel="${o.id}">${confirming ? (o.url ? "Delete (won't re-import)?" : "Really delete?") : "Delete"}</button></span>`}</div>
+    ${o.notes ? `<div style="white-space:pre-line;font-size:14px;margin-bottom:10px">${esc(o.notes)}</div>` : ""}
+    <div class="lbl" style="margin-bottom:4px">Follow-ups</div>${fus}</div>`;
+}
+
 async function prepView() {
   const m = memberById(S.sel);
   const p = await api("GET", `/api/members/${S.sel}/prep`);
@@ -183,9 +213,9 @@ async function prepView() {
     <button class="btn small ${k.discuss ? "" : "ghost"}" style="margin-top:6px" data-disc="${k.id}" data-v="${k.discuss}" aria-pressed="${k.discuss}">${k.discuss ? "Discuss ✓" : "Mark to discuss"}</button></div>`).join("")}</section>`
     : `<p class="empty">No weekly digests in this window yet.</p>`}
   <section class="row"><div class="grow" style="display:flex;flex-direction:column;gap:24px">
-    <div><h2>Follow-ups${last ? ` from ${esc(fmt(last.date))}` : ""}</h2>${last && safeUrl(last.url) ? `<p class="lbl" style="margin:-4px 0 10px">${link("Open meeting notes", last.url)}</p>` : ""}
-      ${last && last.followups.length ? last.followups.map((f, i) => `<label style="display:flex;gap:10px;align-items:flex-start;margin-bottom:6px"><input type="checkbox" data-fu="${i}" ${f.done ? "checked" : ""}><span style="${f.done ? "text-decoration:line-through;color:var(--mute)" : ""}">${esc(f.text)}</span></label>`).join("")
-        : '<p class="lbl">No follow-ups recorded.</p>'}</div>
+    <div><h2>1:1 notes</h2>${last ? ooBlock(last, true) : '<p class="lbl">No 1:1 logged yet.</p>'}
+      ${p.one_on_ones.length > 1 ? `<details style="margin-top:12px"><summary class="lbl" style="cursor:pointer">Earlier 1:1s (${p.one_on_ones.length - 1})</summary>
+        <div style="display:flex;flex-direction:column;gap:12px;margin-top:10px">${p.one_on_ones.slice(1).map((o) => ooBlock(o, false)).join("")}</div></details>` : ""}</div>
     <div><h2>Talking points</h2><p style="font-size:13px;color:var(--ink2);margin:-4px 0 12px">Weekly flags merged into one item each. Squares show the weeks it appeared.</p>
       <div style="display:flex;flex-direction:column;gap:14px">${p.points.map(pointBox).join("") || '<p class="lbl">Nothing flagged in this window.</p>'}</div></div>
     ${p.questions.length ? `<div><h2>Suggested questions</h2><ol style="margin:0;padding-left:22px;display:flex;flex-direction:column;gap:8px;font-size:15px">${p.questions.map((q) => `<li>${esc(q)}</li>`).join("")}</ol></div>` : ""}
@@ -472,6 +502,9 @@ app.addEventListener("click", async (ev) => {
     return;
   }
   if (ds.kind) { S.kind = ds.kind; app.querySelectorAll("[data-kind]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.kind === S.kind)); return; }
+  if (ds.ooedit !== undefined) { S.editOO = ds.ooedit ? Number(ds.ooedit) : null; S.confirm = null; return rerender(); }
+  if (ds.oodel) { if (S.confirm !== "o" + ds.oodel) { S.confirm = "o" + ds.oodel; return rerender(); } S.confirm = null;
+    await act(() => api("DELETE", `/api/one-on-ones/${ds.oodel}`), "1:1 deleted"); return rerender(); }
   if (ds.fu !== undefined) {
     const last = S.prep.last, fus = last.followups.map((f, i) => (i === +ds.fu ? { ...f, done: t.checked } : f));
     await act(() => api("PATCH", `/api/one-on-ones/${last.id}`, { followups: fus })); return rerender();
@@ -495,6 +528,13 @@ app.addEventListener("submit", async (ev) => {
   if (id === "noteForm") { const text = $("noteText").value.trim(); if (!text) return; const date = $("noteDate").value || today();
     await act(() => api("POST", "/api/notes", { member_id: S.sel, kind: S.kind, text, date, week: mondayOf(date) }), "Note saved"); return rerender(); }
   if (id === "goalForm") { const text = $("goalText").value.trim(); if (!text) return; await act(() => api("POST", "/api/goals", { member_id: S.sel, text }), "Goal added"); return rerender(); }
+  if (id === "ooForm") {
+    const o = S.prep.one_on_ones.find((x) => x.id === Number(ev.target.dataset.oo)); if (!o) return;
+    const was = new Map(o.followups.map((f) => [f.text.toLowerCase(), f.done]));
+    const followups = $("ooFu").value.split("\n").map((x) => x.trim()).filter(Boolean).map((text) => ({ text, done: !!was.get(text.toLowerCase()) }));
+    const r = await act(() => api("PATCH", `/api/one-on-ones/${o.id}`, { date: $("ooDate").value || o.date, notes: $("ooNotes").value.trim(), followups }), "1:1 saved");
+    if (r) { S.editOO = null; rerender(); } return;
+  }
   if (id === "logForm") {
     const fresh = $("logFu").value.split("\n").map((x) => x.trim()).filter(Boolean).map((text) => ({ text, done: false }));
     const r = await act(() => api("POST", "/api/one-on-ones", { member_id: S.sel, date: $("logDate").value || today(), notes: $("logNotes").value.trim(), followups: [...S.prep.followups, ...fresh] }), "1:1 logged. New window started.");
@@ -526,7 +566,7 @@ app.addEventListener("focusout", async (ev) => {
     if (r) await loadBoot(); else el.value = m[f];
   }
 });
-window.addEventListener("hashchange", () => { S.confirm = null; S.warning = null; window.scrollTo(0, 0); rerender(); });
+window.addEventListener("hashchange", () => { S.confirm = null; S.warning = null; S.editOO = null; window.scrollTo(0, 0); rerender(); });
 
 (async () => {
   try { await loadBoot(); } catch (e) { app.innerHTML = `<p class="empty">Couldn't reach the server: ${esc(e.message)}</p>`; return; }

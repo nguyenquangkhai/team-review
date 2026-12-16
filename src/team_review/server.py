@@ -73,8 +73,10 @@ class OneOnOneIn(BaseModel):
     followups: list[FollowUp] = []
 
 
-class FollowUpsIn(BaseModel):
-    followups: list[FollowUp]
+class OneOnOneEdit(BaseModel):
+    date: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    notes: str | None = Field(default=None, max_length=20000)
+    followups: list[FollowUp] | None = None
 
 
 class SettingsIn(BaseModel):
@@ -183,8 +185,15 @@ def create_app(db_path: str | Path | None = None, verify_github: bool = True) ->
         return db.add_one_on_one(conn, body.member_id, body.date, body.notes, [f.model_dump() for f in body.followups])
 
     @app.patch("/api/one-on-ones/{one_on_one_id}")
-    def edit_followups(one_on_one_id: int, body: FollowUpsIn):
-        db.set_followups(conn, one_on_one_id, [f.model_dump() for f in body.followups]); return {"ok": True}
+    def edit_one_on_one(one_on_one_id: int, body: OneOnOneEdit):
+        full = body.model_dump()  # exclude_unset would also drop defaults inside each follow-up
+        fields = {k: full[k] for k in body.model_fields_set}
+        if set(fields) == {"followups"}:  # ticking a follow-up off is not an edit of the meeting's content
+            db.set_followups(conn, one_on_one_id, fields["followups"]); return {"ok": True}
+        o = db.edit_one_on_one(conn, one_on_one_id, fields.get("date"), fields.get("notes"), fields.get("followups"))
+        if not o:
+            raise HTTPException(404, "1:1 not found")
+        return o
 
     @app.delete("/api/one-on-ones/{one_on_one_id}")
     def delete_one_on_one(one_on_one_id: int):

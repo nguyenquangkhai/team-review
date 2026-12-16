@@ -241,6 +241,7 @@ def prep(conn, member_id: int, today: date | None = None) -> dict:
         "window": {k: w[k] for k in ("start", "end", "due", "days_until_due", "cadence")},
         "last": last, "followups": [f for f in (last["followups"] if last else []) if not f["done"]],
         "all_followups": last["followups"] if last else [],
+        "one_on_ones": db.list_one_on_ones(conn, member_id)[:12],
         "weeks": [{"week": g["week"], "label": g["label"], "merged": g["metrics"].get("prs_merged", 0), "reviews": g["metrics"].get("reviews", 0),
                    "status": status[g["week"]], "summary": g["summary"], "id": g["id"], "discuss": g["discuss"],
                    "away": away_note(off_in(g["week"], g["week_end"]), g["metrics"].get("oncall_days", 0), g["metrics"].get("incidents", 0))}
@@ -260,10 +261,12 @@ def checkin(conn, today: date | None = None) -> list[dict]:
     rows = []
     for m in db.list_members(conn):
         p = prep(conn, m["id"], today)
-        rows.append({"member": m, "last": p["last"]["date"] if p["last"] else None, **p["window"],
+        last = p["last"]["date"] if p["last"] else None
+        rows.append({"member": m, "last": last, **p["window"],
+                     "met_this_month": bool(last and last[:7] == today.isoformat()[:7]),
                      "weeks": [{"label": w["label"], "week": w["week"], "status": w["status"], "merged": w["merged"], "reviews": w["reviews"], "away": w["away"]}
                                for w in p["weeks"][-6:]],
-                     "points": len(p["points"]) + len(p["followups"]),
+                     "points": len(p["points"]), "open_followups": len(p["followups"]),
                      "top": [x["title"] for x in p["points"][:2]],
                      "reports": p["reports"]["filed"], "reports_expected": max(0, p["reports"]["expected"]),
                      "repeating": bool(p["reports"]["repeats"]), "repeat_top": (p["reports"]["repeats"] or [None])[0],

@@ -79,8 +79,9 @@ label.f{display:flex;flex-direction:column;gap:4px;font-weight:500;font-size:13p
 .qcard:hover{transform:translate(-1px,-1px);box-shadow:6px 6px 0 var(--ink)}
 .qtop{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
 .qname{font-family:var(--disp);font-size:19px;font-weight:800}
-.due{font-family:var(--mono);font-size:12px;padding:1px 6px;background:var(--faint)}
+.due{font-family:var(--mono);font-size:12px;padding:1px 6px;background:var(--faint);white-space:nowrap;flex:none}
 .due.now{background:var(--ink);color:#fff}
+.due.done{background:var(--blue);color:#fff}
 .sqs{display:flex;gap:4px}.sqs .sq{flex:1;height:14px;width:auto}
 
 /* tables */

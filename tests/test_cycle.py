@@ -91,7 +91,9 @@ def test_prep_merges_flags_since_last_one_on_one_and_carries_followups(conn):
     assert p["followups"] == [{"text": "hand off reviews", "done": False}]
     assert p["questions"][0] == "q 2026-11-23"
     rows = insights.checkin(conn, today=date(2026, 11, 30))
-    assert rows[0]["last"] == "2026-11-08" and rows[0]["points"] == 2 and [w["status"] for w in rows[0]["weeks"]] == ["ask"] * 3
+    assert rows[0]["last"] == "2026-11-08" and rows[0]["points"] == 1 and rows[0]["open_followups"] == 1
+    assert [w["status"] for w in rows[0]["weeks"]] == ["ask"] * 3
+    assert rows[0]["met_this_month"] and not insights.checkin(conn, today=date(2026, 12, 1))[0]["met_this_month"]
 
 
 def test_api_range_day_prep_evidence_and_one_on_ones(tmp_path):
