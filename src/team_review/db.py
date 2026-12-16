@@ -125,6 +125,11 @@ CREATE TABLE IF NOT EXISTS one_on_ones (
   followups TEXT NOT NULL DEFAULT '[]',
   url TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT 'app',
+  edited_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dismissed_one_on_ones (
+  url TEXT PRIMARY KEY,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS availability (
@@ -182,6 +187,8 @@ def migrate(conn: sqlite3.Connection) -> None:
     if cols("one_on_ones") and "url" not in cols("one_on_ones"):  # 1:1s imported from meeting notes
         conn.execute("ALTER TABLE one_on_ones ADD COLUMN url TEXT NOT NULL DEFAULT ''")
         conn.execute("ALTER TABLE one_on_ones ADD COLUMN source TEXT NOT NULL DEFAULT 'app'")
+    if cols("one_on_ones") and "edited_at" not in cols("one_on_ones"):  # manager edits survive re-imports
+        conn.execute("ALTER TABLE one_on_ones ADD COLUMN edited_at TEXT NOT NULL DEFAULT ''")
     conn.commit()
 
 
@@ -490,13 +497,20 @@ def upsert_imported_one_on_one(conn, member_id: int, day: str, notes: str, follo
 
     Matched by `url`, else by a 1:1 logged in the app on the same day. Follow-ups merge by text, so items the
     manager already ticked off stay ticked and nothing is removed. A new 1:1 carries over the open follow-ups
-    of the 1:1 before it, like logging one in the app.
+    of the 1:1 before it, like logging one in the app. A 1:1 the manager edited keeps their date, notes and
+    follow-ups; one they deleted is not imported again.
     """
+    if url and conn.execute("SELECT 1 FROM dismissed_one_on_ones WHERE url = ?", (url,)).fetchone():
+        return {}, False
     r = conn.execute("SELECT * FROM one_on_ones WHERE member_id = ? AND url = ? AND url != ''", (member_id, url)).fetchone() or \
         conn.execute("SELECT * FROM one_on_ones WHERE member_id = ? AND date = ? AND url = '' ORDER BY id LIMIT 1", (member_id, day)).fetchone()
     fresh = [{"text": t, "done": False} for t in followups]
     if r:
         old = one_on_one_dict(r)
+        if old["edited_at"]:
+            with tx(conn):
+                conn.execute("UPDATE one_on_ones SET url = ?, source = ? WHERE id = ?", (url, source, old["id"]))
+            return one_on_one_dict(conn.execute("SELECT * FROM one_on_ones WHERE id = ?", (old["id"],)).fetchone()), False
         merged = clean_followups(old["followups"] + fresh)
         with tx(conn):
             conn.execute("UPDATE one_on_ones SET date = ?, notes = ?, followups = ?, url = ?, source = ? WHERE id = ?",
@@ -512,8 +526,27 @@ def set_followups(conn, one_on_one_id: int, followups: list[dict]) -> None:
         conn.execute("UPDATE one_on_ones SET followups = ? WHERE id = ?", (json.dumps(followups, ensure_ascii=False), one_on_one_id))
 
 
-def delete_one_on_one(conn, one_on_one_id: int) -> None:
+def edit_one_on_one(conn, one_on_one_id: int, day: str | None = None, notes: str | None = None,
+                    followups: list[dict] | None = None) -> dict | None:
+    """The manager's correction of a 1:1. Marks it edited, so importing the meeting notes again won't undo it."""
+    r = conn.execute("SELECT * FROM one_on_ones WHERE id = ?", (one_on_one_id,)).fetchone()
+    if not r:
+        return None
+    old = one_on_one_dict(r)
     with tx(conn):
+        conn.execute("UPDATE one_on_ones SET date = ?, notes = ?, followups = ?, edited_at = ? WHERE id = ?",
+                     (day or old["date"], old["notes"] if notes is None else notes,
+                      json.dumps(old["followups"] if followups is None else clean_followups(followups), ensure_ascii=False),
+                      now(), one_on_one_id))
+    return one_on_one_dict(conn.execute("SELECT * FROM one_on_ones WHERE id = ?", (one_on_one_id,)).fetchone())
+
+
+def delete_one_on_one(conn, one_on_one_id: int) -> None:
+    """Delete a 1:1. One imported from meeting notes is remembered by its link, so it isn't imported again."""
+    r = conn.execute("SELECT url FROM one_on_ones WHERE id = ?", (one_on_one_id,)).fetchone()
+    with tx(conn):
+        if r and r["url"]:
+            conn.execute("INSERT OR IGNORE INTO dismissed_one_on_ones(url, created_at) VALUES(?, ?)", (r["url"], now()))
         conn.execute("DELETE FROM one_on_ones WHERE id = ?", (one_on_one_id,))
 
 

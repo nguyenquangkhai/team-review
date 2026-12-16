@@ -135,7 +135,7 @@ def test_old_one_on_ones_table_is_migrated(tmp_path):
     raw.commit(); raw.close()
     c = db.connect(path)
     o = db.last_one_on_one(c, 1)
-    assert o["url"] == "" and o["source"] == "app"
+    assert o["url"] == "" and o["source"] == "app" and o["edited_at"] == ""
 
 
 def test_import_command_loads_side_files_before_digests(capsys):
@@ -163,3 +163,33 @@ def test_api_exposes_time_away_and_one_on_one_links(tmp_path):
     assert c.get(f"/api/members/{m}/day/2026-11-27").json()["away"][0]["note"] == "primary"
     assert c.get(f"/api/members/{m}/prep").json()["last"]["url"] == "https://n/4"
     assert c.get("/api/checkin").json()["rows"][0]["away"] == []
+
+
+def test_edited_one_on_one_survives_reimport_and_deleted_one_stays_deleted(conn):
+    m = mid(conn)
+    data = {"ada": [{"date": "2026-12-04", "url": "https://notion/5", "notes": "AI notes, speakers swapped", "followups": ["Khai: wrong owner", "Ada: ship export"]}]}
+    import_one_on_ones(conn, data)
+    o = db.last_one_on_one(conn, m)
+    db.edit_one_on_one(conn, o["id"], notes="fixed", followups=[{"text": "Ada: ship export", "done": True}])
+    data["ada"][0]["followups"].append("Ada: a new item in the notes")
+    assert import_one_on_ones(conn, data) == (0, 1)
+    o = db.last_one_on_one(conn, m)
+    assert o["notes"] == "fixed" and o["followups"] == [{"text": "Ada: ship export", "done": True}] and o["edited_at"]
+
+    db.delete_one_on_one(conn, o["id"])
+    assert import_one_on_ones(conn, data) == (0, 0) and db.list_one_on_ones(conn, m) == []
+
+
+def test_api_edits_and_deletes_one_on_ones(tmp_path):
+    c = TestClient(create_app(tmp_path / "a.db", verify_github=False))
+    m = c.post("/api/members", json={"name": "Ada", "github": "ada"}).json()["member"]["id"]
+    import_one_on_ones(db.connect(tmp_path / "a.db"), {"ada": [{"date": "2026-12-04", "url": "https://n/6", "notes": "n", "followups": ["a", "b"]}]})
+    o = c.get(f"/api/members/{m}/prep").json()["one_on_ones"][0]
+    c.patch(f"/api/one-on-ones/{o['id']}", json={"followups": [{"text": "a", "done": True}, {"text": "b"}]})
+    assert c.get(f"/api/members/{m}/prep").json()["last"]["edited_at"] == ""  # ticking isn't an edit
+    r = c.patch(f"/api/one-on-ones/{o['id']}", json={"date": "2026-12-05", "notes": "better", "followups": [{"text": "b"}]}).json()
+    assert r["date"] == "2026-12-05" and r["notes"] == "better" and [f["text"] for f in r["followups"]] == ["b"] and r["edited_at"]
+    assert c.patch("/api/one-on-ones/999", json={"notes": "x"}).status_code == 404
+    assert c.patch(f"/api/one-on-ones/{o['id']}", json={"date": "dec 5"}).status_code == 422
+    c.delete(f"/api/one-on-ones/{o['id']}")
+    assert c.get(f"/api/members/{m}/prep").json()["one_on_ones"] == []

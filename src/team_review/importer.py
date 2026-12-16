@@ -230,8 +230,10 @@ def import_one_on_ones(conn, data: dict, source: str = "notes") -> tuple[int, in
     for m, items in by_member(conn, data):
         for o in sorted(items, key=lambda x: x["date"]):
             fus = [f if isinstance(f, str) else f.get("text", "") for f in o.get("followups", [])]
-            _, new = db.upsert_imported_one_on_one(conn, m["id"], o["date"][:10], o.get("notes", "").strip(),
-                                                   [f.strip() for f in fus if f.strip()], o.get("url", ""), o.get("source", source))
+            row, new = db.upsert_imported_one_on_one(conn, m["id"], o["date"][:10], o.get("notes", "").strip(),
+                                                     [f.strip() for f in fus if f.strip()], o.get("url", ""), o.get("source", source))
+            if not row:  # the manager deleted this one
+                continue
             created += new
             updated += not new
     return created, updated
